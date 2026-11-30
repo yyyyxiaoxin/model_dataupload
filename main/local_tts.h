@@ -7,6 +7,7 @@ typedef struct {
     uint32_t synthesis_ms;
     uint32_t playback_ms;
     uint32_t samples;
+    int64_t first_i2s_us;
 } local_tts_stats_t;
 
 esp_err_t local_tts_init(void);

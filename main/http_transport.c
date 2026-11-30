@@ -37,12 +37,13 @@ static esp_err_t request(esp_http_client_handle_t *cached, const char *origin, c
                          size_t payload_size, const char *content_type, body_t *body, int *status)
 {
     if(!path||path[0]!='/'||strstr(path,"://"))return ESP_ERR_INVALID_ARG;
+    if (token[0] && strncmp(origin, "https://", 8) != 0) return ESP_ERR_INVALID_ARG;
     char url[256];
     if(snprintf(url,sizeof(url),"%s%s",origin,path)>=(int)sizeof(url))return ESP_ERR_INVALID_SIZE;
     if(!*cached){
         esp_http_client_config_t cfg={.url=url,.timeout_ms=timeout_ms,.event_handler=on_event,
             .buffer_size=2048,.buffer_size_tx=2048,.keep_alive_enable=true};
-        cfg.disable_auto_redirect = cached == &s_validation_client;
+        cfg.disable_auto_redirect = true;
         if (strncmp(origin, "https://", 8) == 0) cfg.crt_bundle_attach = esp_crt_bundle_attach;
         *cached=esp_http_client_init(&cfg);
     }
@@ -124,4 +125,16 @@ esp_err_t glove_http_validation_health(void)
     body_t body = {.data = response, .capacity = sizeof(response)};
     return request(&s_validation_client, GLOVE_VALIDATION_URL, GLOVE_VALIDATION_TOKEN,
                    VALIDATION_CONNECT_TIMEOUT_MS, "GET", "/health", NULL, 0, NULL, &body, NULL);
+}
+
+esp_err_t glove_http_model_capture(const char *path, const void *data, size_t length,
+                                    char *response, size_t size, int timeout_ms, int *status)
+{
+    if (!response || size < 2) return ESP_ERR_INVALID_ARG;
+    body_t body = {.data = (uint8_t *)response, .capacity = size - 1};
+    esp_err_t err = request(&s_client, TEST_SERVER_URL, TEST_TOKEN, timeout_ms,
+                            data ? "POST" : "GET", path, data, length,
+                            "application/octet-stream", &body, status);
+    response[body.size] = '\0';
+    return err;
 }

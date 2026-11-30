@@ -15,12 +15,22 @@
 ## 云端地址与配置（2026-11-29，r9）
 
 公网入口为 `http://8.137.118.133`，转发到AutoDL上的TCN＋Qwen服务。该地址只用于HTTP，不需要在末尾加8000端口或接口路径。
+
+### r12 正式推理模式
+
+默认构建使用 AutoDL 模型服务的 `/capture/binary` 与 `/capture/finish`。前者在录制时上传双手数据，后者带上末批帧和双手首末序号，服务端检查序号连续性和 20 ms 时隙，然后直接推理。服务端在 `/root/autodl-tmp/glove/runs/recordings` 中保存完整原始二进制 `transport.gim1` 和覆盖范围，原来的推理归档也会保存。
+
+带设备令牌的固件请求使用 `https://yeyouzzz.cn/glove-model`。将私有 `main/test_config.h` 中的 `TEST_SERVER_URL` 填为该地址。轻量服务器经 SSH 隧道转发给 AutoDL。AutoDL 开机后运行 `bash ~/autodl-tmp/glove/start_glove.sh`，确认服务就绪。编译左右手时使用默认模式，省略 `-ValidateCapture`。
+
+串口日志中，`MODEL_SUBMIT` 记录停录到提交和服务响应时间，`MODEL_TEXT` 记录停录到返回文字，`MODEL_AUDIO` 记录停录到首块音频写入 I²S。计时从消抖后的停录开始。音频日志测到 I²S 提交时刻，实听还需要扬声器出声确认。缺帧、内容冲突或错位均报错并停止推理。
+
+下载同一会话的 AutoDL `transport.gim1` 后，用 `python tools/imu_ab_capture.py compare imu_captures/实际会话号 --gim1 transport.gim1` 逐帧核对板端串口数据与服务端原始归档。
 两只手仍需连接相同Wi-Fi，保持ESP-NOW通信；只要Wi-Fi可以联网，就不必与电脑处在同一局域网。
 
 首次解压后，复制 `main/test_config.example.h` 为 `main/test_config.h`，填写：
 
 - `TEST_WIFI_SSID`、`TEST_WIFI_PASSWORD`：两只手实际连接的Wi-Fi。
-- `TEST_SERVER_URL`：已经填好 `http://8.137.118.133`。
+- `TEST_SERVER_URL`：r12 正式固件填写模型服务的 HTTPS 入口。原公网 HTTP 地址可检查公开的 `/ready`。
 - `TEST_TOKEN`：向项目负责人单独获取访问令牌，并替换模板占位符。令牌不能留空，否则上传/查询返回401。
 
 `main/test_config.h` 是私有配置，不放入Git或交付ZIP。包中不含Wi-Fi密码、访问令牌、SSH密钥或带私密配置的预编译镜像。

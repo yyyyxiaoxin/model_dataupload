@@ -12,6 +12,7 @@ from pathlib import Path
 from queue import Empty, SimpleQueue
 import re
 from statistics import median
+from struct import Struct
 import sys
 from threading import Event, Thread
 import time
@@ -40,6 +41,8 @@ USB_DRAIN_NS = 2_000_000_000
 TAIL_TIMEOUT_NS = 15_000_000_000
 SERVER_EXPORT = "https://yeyouzzz.cn/imu/validate/export.csv"
 SERVER_SESSION = "https://yeyouzzz.cn/imu/validate/session"
+GIM1_HEADER = Struct("<4sBBBBHH")
+GIM1_FRAME = Struct("<IqqqHHHH69h")
 
 
 @dataclass(frozen=True)
@@ -305,7 +308,10 @@ def live(args):
                 if trace:
                     print(json.dumps(item), file=trace)
                 capture.line(*item)
-                if item[0] == "left" and ("VALIDATION_READY" in item[1] or "VALIDATION_DONE" in item[1]):
+                if item[0] == "left" and any(mark in item[1] for mark in (
+                    "VALIDATION_READY", "VALIDATION_DONE", "MODEL_READY", "MODEL_SUBMIT",
+                    "MODEL_TEXT", "MODEL_AUDIO", "MODEL_DONE", "RIGHT_STOP session",
+                )):
                     print(item[1], flush=True)
         except KeyboardInterrupt:
             print("Closing serial capture.", flush=True)
@@ -353,6 +359,36 @@ def read_frames(stream, sid):
     return rows, sorted(duplicates), arrival
 
 
+def read_gim1(path, sid):
+    data = path.read_bytes()
+    rows = {}
+    duplicates = set()
+    offset = 0
+    while offset < len(data):
+        if len(data) - offset < GIM1_HEADER.size:
+            raise ValueError("Truncated GIM1 header")
+        magic, version, hand, sid_len, device_len, count, reserved = GIM1_HEADER.unpack_from(data, offset)
+        header_end = offset + GIM1_HEADER.size
+        start = header_end + sid_len + device_len
+        end = start + count * GIM1_FRAME.size
+        if (magic != b"GIM1" or version != 1 or hand >= len(HANDS) or reserved or
+                not 1 <= count <= 100 or not 1 <= device_len <= 80 or end > len(data) or
+                data[header_end:header_end + sid_len] != sid.encode("ascii")):
+            raise ValueError("Invalid GIM1 archive packet")
+        for pos in range(start, end, GIM1_FRAME.size):
+            seq, source, aligned, scheduled, synced, valid, mag, reserved, *axes = GIM1_FRAME.unpack_from(data, pos)
+            if synced & ~1 or valid & ~0x7FF or mag & ~0x400 or reserved:
+                raise ValueError("Invalid GIM1 archive frame flags")
+            key = (HANDS[hand], seq)
+            if key in rows:
+                duplicates.add(key)
+            rows[key] = (source, aligned, scheduled, synced, valid, mag, *axes)
+        offset = end
+    if not rows:
+        raise ValueError("Empty GIM1 archive")
+    return rows, sorted(duplicates), []
+
+
 def server_request(url, sid, token):
     request = Request(f"{url}?{urlencode({'session': sid})}")
     request.add_unredirected_header("Authorization", f"Bearer {token}")
@@ -382,6 +418,8 @@ def compare(args):
         state_pending = args.capture / "cloud_session.json.tmp"
         state_pending.write_text(json.dumps(cloud_state, indent=2) + "\n", encoding="utf-8")
         state_pending.replace(args.capture / "cloud_session.json")
+    elif args.gim1:
+        remote, remote_duplicates, arrival = read_gim1(args.gim1, sid)
     else:
         with args.export.open(encoding="utf-8-sig", newline="") as export_file:
             remote, remote_duplicates, arrival = read_frames(export_file, sid)
@@ -450,6 +488,7 @@ def main():
     compare_export.add_argument("capture", type=Path, help="directory containing session.json and local.csv")
     source = compare_export.add_mutually_exclusive_group(required=True)
     source.add_argument("export", type=Path, nargs="?", help="downloaded validation CSV")
+    source.add_argument("--gim1", type=Path, help="AutoDL transport.gim1 archive")
     source.add_argument("--server", action="store_true", help="download with GLOVE_VALIDATION_TOKEN")
     compare_export.set_defaults(run=compare)
     args = parser.parse_args()

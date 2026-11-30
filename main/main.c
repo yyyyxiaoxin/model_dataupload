@@ -191,7 +191,8 @@ static int64_t s_stop_requested_us, s_stop_sealed_us;
 static const char *s_stop_error;
 static glove_link_stop_ack_t s_right_stop_ack;
 static bool s_frame_confirmed[2][MAX_RECORD_FRAMES];
-static imu_frame_t (*s_validation_batch)[GLOVE_VALIDATION_BATCH_FRAMES];
+#define STAGED_FRAMES (GLOVE_VALIDATE_CAPTURE ? GLOVE_VALIDATION_BATCH_FRAMES : GLOVE_MODEL_BATCH_FRAMES)
+static imu_frame_t (*s_staged_frames)[STAGED_FRAMES];
 
 static void wake_network_task(void)
 {
@@ -211,11 +212,9 @@ static void remote_frame(const uint8_t mac[6],uint64_t session,const imu_frame_t
         }
         if(s_right_count<MAX_RECORD_FRAMES){
             memmove(&s_right_frames[position+1],&s_right_frames[position],(s_right_count-position)*sizeof(*frame));
-            if (GLOVE_VALIDATE_CAPTURE) {
-                memmove(&s_frame_confirmed[1][position + 1], &s_frame_confirmed[1][position],
-                        (s_right_count - position) * sizeof(s_frame_confirmed[1][0]));
-                s_frame_confirmed[1][position] = false;
-            }
+            memmove(&s_frame_confirmed[1][position + 1], &s_frame_confirmed[1][position],
+                    (s_right_count - position) * sizeof(s_frame_confirmed[1][0]));
+            s_frame_confirmed[1][position] = false;
             s_right_frames[position]=*frame;s_right_count++;
         }else s_overflow=true;
     }
@@ -235,8 +234,7 @@ static void request_recording_stop(void)
     portEXIT_CRITICAL(&s_capture_lock);
     if (stopping) {
         glove_recording_stop();
-        if (GLOVE_VALIDATE_CAPTURE)
-            printf("[CAPTURE_STOP]%016" PRIx64 ",%" PRId64 "\n", session, now);
+        printf("[CAPTURE_STOP]%016" PRIx64 ",%" PRId64 "\n", session, now);
         wake_network_task();
     }
 }
@@ -323,14 +321,13 @@ static void service_left_recording(int64_t now)
         s_stop_error = error;
         s_stop_sealed_us = now;
         s_upload_ready = true;
-        if (GLOVE_VALIDATE_CAPTURE) capture_bounds(first, last);
+        capture_bounds(first, last);
     }
     portEXIT_CRITICAL(&s_capture_lock);
 
     if (complete || error) {
-        if (GLOVE_VALIDATE_CAPTURE)
-            printf("[CAPTURE_TAIL]%016" PRIx64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n",
-                   session, first[0], last[0], first[1], last[1]);
+        printf("[CAPTURE_TAIL]%016" PRIx64 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 ",%" PRIu32 "\n",
+               session, first[0], last[0], first[1], last[1]);
         ESP_LOGI(TAG, "RIGHT_STOP session=%016" PRIx64 " ack=%d first=%" PRIu32
                 " last=%" PRIu32 " elapsed_us=%" PRId64 " replay_requests=%u status=%s",
                 session, got_ack, ack.first_sequence, ack.last_sequence, now - stopping,
@@ -365,11 +362,10 @@ static void toggle_recording(void)
     s_capture_session=glove_recording_id();s_left_count=s_right_count=0;s_overflow=false;s_upload_ready=false;s_busy=true;
     s_stop_requested_us=0;s_stop_sealed_us=0;s_stop_error=NULL;s_right_stop_ack=(glove_link_stop_ack_t){0};
     s_capture_started_us=esp_timer_get_time();s_phase="recording";s_error="";s_uploaded=0;
-    if (GLOVE_VALIDATE_CAPTURE) memset(s_frame_confirmed, 0, sizeof(s_frame_confirmed));
+    memset(s_frame_confirmed, 0, sizeof(s_frame_confirmed));
     memset(&s_tts_stats,0,sizeof(s_tts_stats));
     portEXIT_CRITICAL(&s_capture_lock);
-    if (GLOVE_VALIDATE_CAPTURE)
-        printf("[CAPTURE_START]%016" PRIx64 ",%" PRId64 "\n", s_capture_session, s_capture_started_us);
+    printf("[CAPTURE_START]%016" PRIx64 ",%" PRId64 "\n", s_capture_session, s_capture_started_us);
     wake_network_task();
     ESP_LOGI(TAG,"RECORD_START session=%016"PRIx64" GPIO5togglesagain tostop;max5seconds",s_capture_session);
 }
@@ -406,79 +402,6 @@ static void button_task(void *unused)
         if(count>=3&&stable!=level){stable=level;ESP_LOGI(TAG,"GPIO5_EDGE level=%d",level);if(level==0)toggle_recording();}
         vTaskDelay(pdMS_TO_TICKS(20));
     }
-}
-static esp_err_t upload_hand(const char *hand,const imu_frame_t *frames,uint32_t count,const char *session)
-{
-    const char *device=!strcmp(hand,"left")?"glove-left-test-001":"glove-right-test-001";
-    const uint32_t batch_size=50;
-    for(uint32_t start=0;start<count;start+=batch_size){
-        uint32_t end=start+batch_size;if(end>count)end=count;
-        uint8_t *packet=heap_caps_malloc(GLOVE_GIM1_MAX_HEADER_BYTES+(end-start)*GLOVE_GIM1_FRAME_BYTES,
-                                         MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        if(!packet)return ESP_ERR_NO_MEM;
-        size_t length=glove_gim1_encode(packet,!strcmp(hand,"right"),frames+start,end-start,session);
-        esp_err_t err=ESP_FAIL;int status=0;
-        for(int retry=0;retry<3;retry++){
-            err=glove_http_binary("/frames/binary",packet,length,s_reply,32768,&status);
-            if(err==ESP_OK){break;}
-            vTaskDelay(pdMS_TO_TICKS(150));
-        }
-        ESP_LOGI(TAG,"POST /frames/binary HTTP%d bytes=%u status=%s",status,(unsigned)length,esp_err_to_name(err));
-        free(packet);if(err!=ESP_OK)return err;
-        s_uploaded+=end-start;
-    }
-    cJSON *root=cJSON_CreateObject();cJSON_AddStringToObject(root,"device_id",device);cJSON_AddStringToObject(root,"hand",hand);
-    cJSON_AddStringToObject(root,"session",session);cJSON_AddNumberToObject(root,"last_sequence",frames[count-1].sequence);
-    esp_err_t err=post_json("/end",root,NULL);cJSON_Delete(root);return err;
-}
-static esp_err_t finish_recording(void)
-{
-    if (s_stop_error) {
-        s_error = s_stop_error;
-        return ESP_ERR_INVALID_STATE;
-    }
-    char session[32];snprintf(session,sizeof(session),"%016"PRIx64,s_capture_session);
-    ESP_LOGI(TAG,"RECORD_FRAMES session=%s left=%"PRIu32" right=%"PRIu32" overflow=%d",session,s_left_count,s_right_count,s_overflow);
-    uint32_t left_rails = 0, right_rails = 0;
-    for (uint32_t i = 0; i < s_left_count; ++i) left_rails += imu_calibration_count_rails(&s_left_frames[i]);
-    for (uint32_t i = 0; i < s_right_count; ++i) right_rails += imu_calibration_count_rails(&s_right_frames[i]);
-    ESP_LOGI(TAG,"CAPTURE_SATURATION session=%s left_raw_axes=%"PRIu32" right_raw_axes=%"PRIu32" calibration=%s",
-             session,left_rails,right_rails,imu_calibration_version());
-    if(s_overflow||s_left_count<16||s_right_count<16){s_error="CAPTURE_INCOMPLETE";return ESP_ERR_INVALID_SIZE;}
-    for(int hand=0;hand<2;hand++){
-        const imu_frame_t *frames=hand?s_right_frames:s_left_frames;
-        uint32_t count=hand?s_right_count:s_left_count;
-        for(uint32_t i=0;i<count;i++){
-            if(!frames[i].sync_valid||frames[i].scheduled_us<0){
-                s_error="SYNC_INVALID";
-                ESP_LOGW(TAG,"Capture rejected beforeupload: %s clock sync expired",hand?"right":"left");
-                return ESP_ERR_INVALID_STATE;
-            }
-        }
-    }
-    // Trimonlyunpairedstart/endboundaries; neverbridge missinginteriorslots.
-    int64_t first=s_left_frames[0].scheduled_us>s_right_frames[0].scheduled_us?s_left_frames[0].scheduled_us:s_right_frames[0].scheduled_us;
-    int64_t last=s_left_frames[s_left_count-1].scheduled_us<s_right_frames[s_right_count-1].scheduled_us?s_left_frames[s_left_count-1].scheduled_us:s_right_frames[s_right_count-1].scheduled_us;
-    uint32_t begin=0,end=s_left_count;
-    while(begin<end&&s_left_frames[begin].scheduled_us<first)begin++;
-    while(end>begin&&s_left_frames[end-1].scheduled_us>last)end--;
-    if(end-begin<80){s_error="TOO_SHORT";ESP_LOGW(TAG,"Too few common50Hzframes: %u; recordatleast1.6seconds",(unsigned)(end-begin));return ESP_ERR_INVALID_SIZE;}
-    int64_t upload_started=esp_timer_get_time();
-    esp_err_t err=upload_hand("left",s_left_frames,s_left_count,session);if(err!=ESP_OK)return err;
-    err=upload_hand("right",s_right_frames,s_right_count,session);if(err!=ESP_OK)return err;
-    ESP_LOGI(TAG,"UPLOAD_TIMING frames=%"PRIu32" requests=%"PRIu32" elapsed_ms=%"PRId64,s_left_count+s_right_count,
-        (s_left_count+49)/50+(s_right_count+49)/50,(esp_timer_get_time()-upload_started)/1000);
-    s_phase="processing";
-    report_state();
-    cJSON *infer=cJSON_CreateObject();cJSON_AddStringToObject(infer,"session",session);
-    cJSON_AddNumberToObject(infer,"start_sequence",s_left_frames[begin].sequence);
-    cJSON_AddNumberToObject(infer,"end_sequence",s_left_frames[end-1].sequence);
-    cJSON *reply=NULL;err=post_json("/infer",infer,&reply);cJSON_Delete(infer);
-    if(err!=ESP_OK)return err;
-    cJSON *id=cJSON_GetObjectItem(reply,"id");char task_id[33]={0};
-    if(cJSON_IsString(id)&&strlen(id->valuestring)==32)strcpy(task_id,id->valuestring);
-    cJSON_Delete(reply);if(!task_id[0])return ESP_FAIL;
-    ESP_LOGI(TAG,"TASK_ID %s",task_id);return query_result(task_id);
 }
 static void acquisition_task(void *unused)
 {
@@ -531,7 +454,7 @@ static void console_task(void *unused)
 
 /* Keep frames until the cloud confirms the batch. A late right frame can
    change array positions, so confirmation is applied by sequence. */
-static size_t stage_validation_batch(bool flush, bool first_batch, size_t staged[2])
+static size_t stage_batch(bool flush, size_t threshold, size_t limit, size_t staged[2])
 {
     portENTER_CRITICAL(&s_capture_lock);
     const uint32_t counts[2] = {s_left_count, s_right_count};
@@ -541,18 +464,17 @@ static size_t stage_validation_batch(bool flush, bool first_batch, size_t staged
         for (uint32_t i = 0; i < counts[hand]; ++i)
             pending[hand] += !s_frame_confirmed[hand][i];
 
-    const size_t threshold = first_batch ? 4 : GLOVE_VALIDATION_BATCH_FRAMES;
     if (flush || pending[0] >= threshold || pending[1] >= threshold) {
         for (int hand = 0; hand < 2; ++hand)
-            for (uint32_t i = 0; i < counts[hand] && staged[hand] < GLOVE_VALIDATION_BATCH_FRAMES; ++i)
+            for (uint32_t i = 0; i < counts[hand] && staged[hand] < limit; ++i)
                 if (!s_frame_confirmed[hand][i])
-                    s_validation_batch[hand][staged[hand]++] = frames[hand][i];
+                    s_staged_frames[hand][staged[hand]++] = frames[hand][i];
     }
     portEXIT_CRITICAL(&s_capture_lock);
     return pending[0] + pending[1];
 }
 
-static void confirm_validation_batch(const size_t staged[2])
+static void confirm_batch(const size_t staged[2])
 {
     portENTER_CRITICAL(&s_capture_lock);
     const uint32_t counts[2] = {s_left_count, s_right_count};
@@ -560,7 +482,7 @@ static void confirm_validation_batch(const size_t staged[2])
     for (int hand = 0; hand < 2; ++hand) {
         size_t n = 0;
         for (uint32_t i = 0; i < counts[hand] && n < staged[hand]; ++i) {
-            if (frames[hand][i].sequence == s_validation_batch[hand][n].sequence) {
+            if (frames[hand][i].sequence == s_staged_frames[hand][n].sequence) {
                 s_frame_confirmed[hand][i] = true;
                 ++n;
             }
@@ -623,14 +545,16 @@ static void validation_network_loop(void)
                 continue;
             }
             size_t staged[2] = {0};
-            size_t pending = stage_validation_batch(stop_us != 0, frame_requests == 0, staged);
+            size_t pending = stage_batch(stop_us != 0,
+                                         frame_requests == 0 ? 4 : GLOVE_VALIDATION_BATCH_FRAMES,
+                                         GLOVE_VALIDATION_BATCH_FRAMES, staged);
             if (pending > pending_peak) pending_peak = pending;
             if (!expired && s_got_ip && now >= frames_retry_at && (staged[0] || staged[1])) {
                 ++frame_requests;
-                esp_err_t err = glove_validation_send_frames(id, s_validation_batch[0], staged[0],
-                                                             s_validation_batch[1], staged[1]);
+                esp_err_t err = glove_validation_send_frames(id, s_staged_frames[0], staged[0],
+                                                             s_staged_frames[1], staged[1]);
                 if (err == ESP_OK) {
-                    confirm_validation_batch(staged);
+                    confirm_batch(staged);
                     s_uploaded += staged[0] + staged[1];
                 } else frames_retry_at = esp_timer_get_time() + 150000;
                 continue;
@@ -670,6 +594,228 @@ static void validation_network_loop(void)
     }
 }
 
+#define MODEL_BATCH_THRESHOLD 14
+#define MODEL_FRAME_TIMEOUT_MS 1000
+#define MODEL_HEALTH_TIMEOUT_MS 2500
+#define MODEL_RESULT_TIMEOUT_MS 1550
+#define MODEL_RECOVERY_US 8000000
+
+static void capture_done(esp_err_t err)
+{
+    s_phase = err == ESP_OK ? "done" : "error";
+    if (err != ESP_OK && !s_error[0]) s_error = esp_err_to_name(err);
+    portENTER_CRITICAL(&s_capture_lock);
+    s_busy = false;
+    s_upload_ready = false;
+    portEXIT_CRITICAL(&s_capture_lock);
+}
+
+static esp_err_t play_model_result(cJSON *result, const char *session, int64_t stop_us)
+{
+    const cJSON *state = cJSON_GetObjectItemCaseSensitive(result, "status");
+    const cJSON *text = cJSON_GetObjectItemCaseSensitive(result, "text");
+    if (!cJSON_IsString(state)) return ESP_ERR_INVALID_RESPONSE;
+    if (!strcmp(state->valuestring, "error")) {
+        const cJSON *code = cJSON_GetObjectItemCaseSensitive(result, "code");
+        const cJSON *message = cJSON_GetObjectItemCaseSensitive(result, "message");
+        static char model_error[80];
+        snprintf(model_error, sizeof(model_error), "%s",
+                 cJSON_IsString(code) ? code->valuestring : "MODEL_ERROR");
+        s_error = model_error;
+        ESP_LOGW(TAG, "MODEL_ERROR session=%s code=%s message=%s", session, s_error,
+                 cJSON_IsString(message) ? message->valuestring : "?");
+        return ESP_FAIL;
+    }
+    if (strcmp(state->valuestring, "done")) return ESP_ERR_NOT_FINISHED;
+    if (!cJSON_IsString(text) || !text->valuestring[0]) return ESP_ERR_INVALID_RESPONSE;
+    int64_t received_us = esp_timer_get_time();
+    ESP_LOGI(TAG, "MODEL_TEXT session=%s stop_to_text_ms=%" PRId64 " text=%s",
+             session, (received_us - stop_us) / 1000, text->valuestring);
+    s_phase = "playing";
+    esp_err_t err = local_tts_speak(text->valuestring, &s_tts_stats);
+    if (err != ESP_OK) s_error = "LOCAL_TTS_FAILED";
+    if (s_tts_stats.first_i2s_us)
+        ESP_LOGI(TAG, "MODEL_AUDIO session=%s stop_to_first_i2s_ms=%" PRId64
+                 " text_to_first_i2s_ms=%" PRId64 " samples=%" PRIu32,
+                 session, (s_tts_stats.first_i2s_us - stop_us) / 1000,
+                 (s_tts_stats.first_i2s_us - received_us) / 1000, s_tts_stats.samples);
+    return err;
+}
+
+static esp_err_t model_request(const char *path, const void *packet, size_t length,
+                               int timeout, int *http_status, cJSON **reply)
+{
+    esp_err_t err = glove_http_model_capture(path, packet, length, s_reply, 32768, timeout, http_status);
+    if (err == ESP_OK) {
+        *reply = cJSON_Parse(s_reply);
+        if (!*reply) err = ESP_ERR_INVALID_RESPONSE;
+    }
+    if (err != ESP_OK)
+        ESP_LOGW(TAG, "MODEL_HTTP %s HTTP%d %s", path, *http_status, esp_err_to_name(err));
+    return err;
+}
+
+static bool model_retryable(int http_status)
+{
+    return http_status <= 0 || http_status == 408 || http_status == 429 || http_status >= 500;
+}
+
+static void model_network_loop(uint8_t *packet)
+{
+    uint64_t last_session = 0;
+    int64_t retry_at = 0, health_at = 0;
+    bool ready = false;
+    esp_err_t upload_failure = ESP_OK;
+    size_t pending_peak = 0;
+    unsigned uploads = 0;
+    char task_path[64] = {0};
+    for (;;) {
+        portENTER_CRITICAL(&s_capture_lock);
+        bool busy = s_busy;
+        bool sealed = s_upload_ready;
+        uint64_t session = s_capture_session;
+        int64_t stopped = s_stop_requested_us;
+        int64_t sealed_at = s_stop_sealed_us;
+        portEXIT_CRITICAL(&s_capture_lock);
+        int64_t now = esp_timer_get_time();
+
+        if (session != last_session) {
+            last_session = session;
+            pending_peak = 0;
+            uploads = 0;
+            retry_at = 0;
+            task_path[0] = '\0';
+            upload_failure = ESP_OK;
+        }
+        if (busy) {
+            char id[17];
+            snprintf(id, sizeof(id), "%016" PRIx64, session);
+            esp_err_t err = ESP_ERR_NOT_FINISHED;
+            if (sealed && (s_stop_error || s_overflow || !s_left_count || !s_right_count)) {
+                s_error = s_stop_error ? s_stop_error : "CAPTURE_INCOMPLETE";
+                err = ESP_ERR_INVALID_STATE;
+            } else if (upload_failure != ESP_OK) {
+                if (sealed) err = upload_failure;
+            } else if (sealed && now - sealed_at >= MODEL_RECOVERY_US) {
+                s_error = "MODEL_CAPTURE_TIMEOUT";
+                err = ESP_ERR_TIMEOUT;
+            } else if (s_got_ip && now >= retry_at && (!stopped || sealed)) {
+                size_t staged[2] = {0};
+                size_t pending = stage_batch(sealed, uploads ? MODEL_BATCH_THRESHOLD : 4,
+                                             STAGED_FRAMES, staged);
+                if (pending > pending_peak) pending_peak = pending;
+                bool finishing = sealed && pending == staged[0] + staged[1];
+                size_t length = 0;
+                if (finishing && !task_path[0]) {
+                    uint32_t first[2], last[2];
+                    capture_bounds(first, last);
+                    glove_gim1_finish_header(packet, id, stopped, first, last);
+                    length = GLOVE_MODEL_FINISH_BYTES;
+                }
+                if (!task_path[0]) {
+                    for (int hand = 0; hand < 2; ++hand)
+                        if (staged[hand])
+                            length += glove_gim1_encode(packet + length, hand != 0,
+                                                         s_staged_frames[hand], staged[hand], id);
+                }
+                if (length || task_path[0]) {
+                    const char *path = task_path[0] ? task_path : finishing ? "/capture/finish" : "/capture/binary";
+                    cJSON *reply = NULL;
+                    int status = 0;
+                    int64_t sent_at = esp_timer_get_time();
+                    esp_err_t sent = model_request(path, length ? packet : NULL, length,
+                                                   finishing || task_path[0] ? MODEL_RESULT_TIMEOUT_MS :
+                                                   MODEL_FRAME_TIMEOUT_MS, &status, &reply);
+                    if (sent != ESP_OK) {
+                        if (model_retryable(status)) retry_at = esp_timer_get_time() + 75000;
+                        else {
+                            cJSON *problem = cJSON_Parse(s_reply);
+                            const cJSON *code = cJSON_GetObjectItemCaseSensitive(problem, "code");
+                            static char capture_error[80];
+                            snprintf(capture_error, sizeof(capture_error), "%s",
+                                     cJSON_IsString(code) ? code->valuestring : "MODEL_CAPTURE_REJECTED");
+                            s_error = capture_error;
+                            cJSON_Delete(problem);
+                            err = sent;
+                        }
+                    } else {
+                        const cJSON *reply_id = cJSON_GetObjectItemCaseSensitive(reply, "session");
+                        if (!cJSON_IsString(reply_id) || strcmp(reply_id->valuestring, id)) {
+                            err = ESP_ERR_INVALID_RESPONSE;
+                        } else if (!finishing && !task_path[0]) {
+                            const cJSON *l = cJSON_GetObjectItemCaseSensitive(reply, "left_count");
+                            const cJSON *r = cJSON_GetObjectItemCaseSensitive(reply, "right_count");
+                            if (!cJSON_IsNumber(l) || !cJSON_IsNumber(r) ||
+                                l->valuedouble != staged[0] || r->valuedouble != staged[1]) {
+                                err = ESP_ERR_INVALID_RESPONSE;
+                            } else {
+                                confirm_batch(staged);
+                                s_uploaded += staged[0] + staged[1];
+                                ++uploads;
+                            }
+                        } else {
+                            if (!task_path[0]) {
+                                const cJSON *job = cJSON_GetObjectItemCaseSensitive(reply, "id");
+                                if (!cJSON_IsString(job) || strlen(job->valuestring) != 32 ||
+                                    strspn(job->valuestring, "0123456789abcdef") != 32) {
+                                    err = ESP_ERR_INVALID_RESPONSE;
+                                } else {
+                                    confirm_batch(staged);
+                                    s_uploaded += staged[0] + staged[1];
+                                    snprintf(task_path, sizeof(task_path), "/capture/result/%s", job->valuestring);
+                                    ESP_LOGI(TAG, "MODEL_SUBMIT session=%s task=%s stop_to_submit_ms=%" PRId64
+                                             " response_ms=%" PRId64 " final_left=%u final_right=%u",
+                                             id, job->valuestring, (sent_at - stopped) / 1000,
+                                             (esp_timer_get_time() - sent_at) / 1000,
+                                             (unsigned)staged[0], (unsigned)staged[1]);
+                                }
+                            }
+                            if (err == ESP_ERR_NOT_FINISHED) err = play_model_result(reply, id, stopped);
+                        }
+                    }
+                    cJSON_Delete(reply);
+                }
+            }
+            if (err != ESP_ERR_NOT_FINISHED && !sealed) {
+                upload_failure = err;
+            } else if (err != ESP_ERR_NOT_FINISHED) {
+                ESP_LOGI(TAG, "MODEL_DONE session=%s status=%s uploaded=%" PRIu32
+                         " peak_pending=%u frame_requests=%u error=%s",
+                         id, esp_err_to_name(err), s_uploaded, (unsigned)pending_peak, uploads,
+                         s_error[0] ? s_error : "-");
+                capture_done(err);
+                report_state();
+            }
+        } else if (s_got_ip && now >= health_at) {
+            cJSON *reply = NULL;
+            int status = 0;
+            esp_err_t err = model_request("/capture/health", NULL, 0, MODEL_HEALTH_TIMEOUT_MS, &status, &reply);
+            if (err == ESP_OK && !ready) ESP_LOGI(TAG, "MODEL_READY capture=1");
+            ready = err == ESP_OK;
+            cJSON_Delete(reply);
+            health_at = esp_timer_get_time() + (ready ? 3000000 : 1500000);
+        }
+
+        command_t command;
+        if (xQueueReceive(s_commands, &command, pdMS_TO_TICKS(busy ? 10 : 40)) != pdTRUE ||
+            !command.text[0] || busy) continue;
+        char action[16] = {0}, value[81] = {0};
+        int fields = sscanf(command.text, "%15s %80s", action, value);
+        esp_err_t err = ESP_ERR_INVALID_ARG;
+        if (fields >= 1 && !strcmp(action, "ping")) {
+            cJSON *response = NULL;
+            err = get_json("/health", &response);
+            if (err == ESP_OK) ESP_LOGI(TAG, "HEALTH %s", s_reply);
+            cJSON_Delete(response);
+        } else if (fields == 2 && !strcmp(action, "play")) {
+            err = query_result(value);
+        } else if (fields == 2 && !strcmp(action, "speak")) {
+            err = local_tts_speak(value, &s_tts_stats);
+        }
+        ESP_LOGI(TAG, "COMMAND_DONE action=%s status=%s", action, esp_err_to_name(err));
+    }
+}
+
 static void network_task(void *unused)
 {
     (void)unused;
@@ -678,43 +824,27 @@ static void network_task(void *unused)
         vTaskDelete(NULL);
         return;
     }
-    s_reply=malloc(32768);if(!s_reply){ESP_LOGE(TAG,"NoHTTPbuffer");vTaskDelete(NULL);return;}
-    while(!s_got_ip)vTaskDelay(pdMS_TO_TICKS(100));
-    ESP_LOGI(TAG,"READY role=%s device=%s server=%s; LEFT GPIO5pressstart/pressstop; serial: ping,record,play<id>",ROLE,DEVICE,TEST_SERVER_URL);
-    cJSON *health=NULL;if(get_json("/health",&health)==ESP_OK){ESP_LOGI(TAG,"HEALTH %s",s_reply);cJSON_Delete(health);}
-    const char *last_phase=NULL;int64_t last_report=0;
-    for(;;){
-        if(HAS_SPEAKER&&s_upload_ready){
-            s_phase="uploading";
-            esp_err_t err=finish_recording();ESP_LOGI(TAG,"RECORD_DONE status=%s",esp_err_to_name(err));
-            s_phase=err==ESP_OK?"done":"error";
-            if(err!=ESP_OK&&!s_error[0])s_error=esp_err_to_name(err);
-            portENTER_CRITICAL(&s_capture_lock);s_busy=false;s_upload_ready=false;portEXIT_CRITICAL(&s_capture_lock);
-            report_state();
-            last_phase=s_phase;last_report=esp_timer_get_time();
-        } else if(HAS_SPEAKER && strcmp(s_phase,"draining") &&
-                  (s_phase!=last_phase||esp_timer_get_time()-last_report>2000000)){
-            report_state();last_phase=s_phase;last_report=esp_timer_get_time();}
-        command_t command;if(xQueueReceive(s_commands,&command,pdMS_TO_TICKS(50))==pdTRUE){
-            if(!command.text[0])continue;
-            char action[16]={0},value[81]={0};int fields=sscanf(command.text,"%15s %80s",action,value);esp_err_t err=ESP_OK;
-            if(fields>=1&&!strcmp(action,"ping")){cJSON *response=NULL;err=get_json("/health",&response);
-                if(err==ESP_OK){ESP_LOGI(TAG,"HEALTH %s",s_reply);cJSON_Delete(response);}}
-            else if(fields==2&&!strcmp(action,"play"))err=query_result(value);
-            else if(fields==2&&!strcmp(action,"speak")&&HAS_SPEAKER)err=local_tts_speak(value,&s_tts_stats);
-            else err=ESP_ERR_INVALID_ARG;
-            if(fields==2&&HAS_SPEAKER&&(!strcmp(action,"play")||!strcmp(action,"speak"))){
-                s_phase=err==ESP_OK?"done":"error";
-                if(err!=ESP_OK&&!s_error[0])s_error=esp_err_to_name(err);
-                report_state();
-            }
-            ESP_LOGI(TAG,"COMMAND_DONE action=%s status=%s",action,esp_err_to_name(err));
-        }
+    if (!HAS_SPEAKER) {
+        vTaskDelete(NULL);
+        return;
     }
+    s_reply = malloc(32768);
+    uint8_t *packet = heap_caps_malloc(GLOVE_MODEL_FINISH_BYTES +
+        2 * (GLOVE_GIM1_MAX_HEADER_BYTES + GLOVE_MODEL_BATCH_FRAMES * GLOVE_GIM1_FRAME_BYTES),
+        MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!s_reply || !packet) {
+        free(s_reply);
+        free(packet);
+        ESP_LOGE(TAG, "Cannot allocate model HTTP buffers");
+        vTaskDelete(NULL);
+        return;
+    }
+    model_network_loop(packet);
 }
+
 void app_main(void)
 {
-    ESP_LOGI(TAG,"Glove firmware r11 role=%s device=%s capture=%s",ROLE,DEVICE,
+    ESP_LOGI(TAG,"Glove firmware r12 role=%s device=%s capture=%s",ROLE,DEVICE,
              GLOVE_VALIDATE_CAPTURE ? "recorder" : "inference");
     ESP_LOGI(TAG,"SENSOR_RANGE CH0-9 accel=+-8g gyro=+-2000dps; CH10 accel=+-4g gyro=+-2000dps; raw int16 upload");
     ESP_LOGI(TAG,"CALIBRATION profile=%s measured=left_CH0-7 nominal=left_CH8-10,right_CH0-10; diagnostic only",imu_calibration_version());
@@ -726,10 +856,8 @@ void app_main(void)
         s_left_frames=heap_caps_calloc(MAX_RECORD_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         s_right_frames=heap_caps_calloc(MAX_RECORD_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         ESP_ERROR_CHECK(s_left_frames&&s_right_frames?ESP_OK:ESP_ERR_NO_MEM);
-        if (GLOVE_VALIDATE_CAPTURE) {
-            s_validation_batch = heap_caps_malloc(2 * sizeof(*s_validation_batch),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-            ESP_ERROR_CHECK(s_validation_batch ? ESP_OK : ESP_ERR_NO_MEM);
-        }
+        s_staged_frames = heap_caps_malloc(2 * sizeof(*s_staged_frames), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+        ESP_ERROR_CHECK(s_staged_frames ? ESP_OK : ESP_ERR_NO_MEM);
         esp_err_t audio=max98357a_audio_init();ESP_LOGI(TAG,"Speaker init=%s",esp_err_to_name(audio));
         esp_err_t tts=local_tts_init();ESP_LOGI(TAG,"Local TTS init=%s",esp_err_to_name(tts));
     }

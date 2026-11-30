@@ -51,8 +51,10 @@ esp_err_t local_tts_speak(const char *text, local_tts_stats_t *stats)
         if (length == 0) break;
         if (!pcm || length < 0 || stats->samples+(uint32_t)length > 16000*10) { err = ESP_ERR_INVALID_SIZE; break; }
         if (!stats->samples) stats->first_pcm_ms = (uint32_t)((esp_timer_get_time()-started)/1000);
+        int64_t write_started = esp_timer_get_time();
         err = max98357a_stream_pcm(pcm, (size_t)length);
         if (err != ESP_OK) break;
+        if (!stats->samples) stats->first_i2s_us = write_started;
         stats->samples += (uint32_t)length;
     }
     max98357a_stream_end();

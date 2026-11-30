@@ -19,6 +19,18 @@ static void put_le(uint8_t *dest, uint64_t value, size_t bytes)
     }
 }
 
+void glove_gim1_finish_header(uint8_t *packet, const char *session, int64_t stop_us,
+                              const uint32_t first[2], const uint32_t last[2])
+{
+    memcpy(packet, "GIF1", 4);
+    memcpy(packet + 4, session, 16);
+    put_le(packet + 20, stop_us, 8);
+    put_le(packet + 28, first[0], 4);
+    put_le(packet + 32, last[0], 4);
+    put_le(packet + 36, first[1], 4);
+    put_le(packet + 40, last[1], 4);
+}
+
 size_t glove_gim1_encode(uint8_t *packet, bool right, const imu_frame_t *frames,
                          size_t count, const char *session)
 {

@@ -6,3 +6,6 @@ sdkconfig.right
 sdkconfig.old
 managed_components/
 dependencies.lock
+imu_captures/
+imu_replay/
+__pycache__/

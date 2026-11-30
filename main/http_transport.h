@@ -10,3 +10,5 @@ esp_err_t glove_http_validation_post(const char *path, const void *payload, size
                                      const char *content_type, char *response, size_t response_size,
                                      int *status);
 esp_err_t glove_http_validation_health(void);
+esp_err_t glove_http_model_capture(const char *path, const void *data, size_t length,
+                                    char *response, size_t size, int timeout_ms, int *status);
