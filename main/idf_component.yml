@@ -1,0 +1,4 @@
+dependencies:
+  espressif/cjson:
+    version: "1.7.19~2"
+    override_path: "../components/espressif__cjson"

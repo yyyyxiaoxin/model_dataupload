@@ -1,0 +1,3 @@
+# Keep upstream headers and license byte-for-byte for the pinned checksums.
+include/** -whitespace
+LICENSE -whitespace

@@ -1,0 +1,21 @@
+{
+  "provider": "Espressif esp-sr",
+  "url": "https://github.com/espressif/esp-sr/tree/master/esp-tts",
+  "esp_tts_tree_sha": "9c06a0fddd84be3aeb5f668f325d210eee2717ca",
+  "target": "esp32s3",
+  "voice": "xiaoxin_small",
+  "sha256": {
+    "LICENSE": "7d916fb00bc0742c47cafb0d0144b67f826d76779730b1cb8796045ea6ba1b9a",
+    "include/esp_tts_player.h": "5aa2ce687931f01cb5ba3788e8a9e37df6d6167d73abc108b9c4fc6a80b9112e",
+    "include/esp_tts_voice.h": "40496276b98bb25413d3abe015151806f40507ecf26b894e7558547a22eb496e",
+    "include/esp_tts_stretcher.h": "4b0551818004ab1941a7cd3eed80e55b4a15ab75fd6dbebb02f64179a5b139ff",
+    "include/esp_tts.h": "ef925074e8b8da7a7149a04f3a09cc14899a5415643a47a18dc80bbe270e3a4a",
+    "include/esp_tts_parser.h": "9c5cbe71ee2c2a118e9a1e38c995b990c31315d292731657799b604fd5893447",
+    "include/esp_tts_voice_template.h": "d3e6aebae238a76c55445de63ba93a5d592575e4c6bb5bd9969ddcdb1fcf3bcd",
+    "include/esp_tts_voice_xiaole.h": "b7b9610f9ba1beac20eb0d58ef6b942e3b9099ee8bedb0622b0d4bef5e77e4ae",
+    "voice/xiaoxin_small.dat": "cc9a81fd716b3c07fae3ca2f802dc026081896f2e34db9b9db117d4de5a85c01",
+    "lib/libesp_tts_chinese.a": "7034c1075a464ae355eb4452d267e27831ecb519bf4629b85464be03796819f3",
+    "lib/libvoice_set_xiaole.a": "3cf241ca026f7497fec3ea961e83a7e7ccdfc7fa5440811be5e71ebc964fb08e"
+  },
+  "usage": "ESP32-S3 engine and official voice template linked from libvoice_set_xiaole; xiaoxin_small.dat mapped from voice_data partition. Xiaole static PCM object is not referenced."
+}

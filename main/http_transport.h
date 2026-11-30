@@ -1,0 +1,12 @@
+#pragma once
+#include <stddef.h>
+#include <stdint.h>
+#include "esp_err.h"
+esp_err_t glove_http_json(const char *method, const char *path, const char *json,
+                          char *response, size_t response_size, int *status);
+esp_err_t glove_http_wav(const char *path, uint8_t **data, size_t *length);
+esp_err_t glove_http_binary(const char *path,const uint8_t *data,size_t length,char *response,size_t response_size,int *status);
+esp_err_t glove_http_validation_post(const char *path, const void *payload, size_t length,
+                                     const char *content_type, char *response, size_t response_size,
+                                     int *status);
+esp_err_t glove_http_validation_health(void);
