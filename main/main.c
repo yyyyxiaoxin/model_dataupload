@@ -6,6 +6,7 @@
 #include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
+#include "board_config.h"
 #include "http_transport.h"
 #include "driver/gpio.h"
 #include "driver/uart.h"
@@ -171,7 +172,6 @@ static esp_err_t query_result(const char *id)
     return ESP_ERR_TIMEOUT;
 }
 
-#define MAX_RECORD_FRAMES 250
 #define RIGHT_STOP_RETRY_US 40000
 #define RIGHT_STOP_DEADLINE_US 300000
 static imu_frame_t *s_left_frames,*s_right_frames;
@@ -184,7 +184,7 @@ static portMUX_TYPE s_capture_lock=portMUX_INITIALIZER_UNLOCKED;
 static int64_t s_stop_requested_us, s_stop_sealed_us;
 static const char *s_stop_error;
 static glove_link_stop_ack_t s_right_stop_ack;
-static bool s_frame_confirmed[2][MAX_RECORD_FRAMES];
+static bool s_frame_confirmed[2][GLOVE_RECORD_BUFFER_FRAMES];
 #define STAGED_FRAMES (GLOVE_VALIDATE_CAPTURE ? GLOVE_VALIDATION_BATCH_FRAMES : GLOVE_MODEL_BATCH_FRAMES)
 static imu_frame_t (*s_staged_frames)[STAGED_FRAMES];
 
@@ -204,7 +204,7 @@ static void remote_frame(const uint8_t mac[6],uint64_t session,const imu_frame_t
         if(position<s_right_count && s_right_frames[position].sequence==frame->sequence){
             portEXIT_CRITICAL(&s_capture_lock);return;
         }
-        if(s_right_count<MAX_RECORD_FRAMES){
+        if(s_right_count<GLOVE_RECORD_BUFFER_FRAMES){
             memmove(&s_right_frames[position+1],&s_right_frames[position],(s_right_count-position)*sizeof(*frame));
             memmove(&s_frame_confirmed[1][position + 1], &s_frame_confirmed[1][position],
                     (s_right_count - position) * sizeof(s_frame_confirmed[1][0]));
@@ -287,7 +287,7 @@ static void service_left_recording(int64_t now)
             error = "RIGHT_NO_FRAMES";
         } else {
             const uint32_t expected = ack.last_sequence - ack.first_sequence + 1;
-            if (expected == 0 || expected > MAX_RECORD_FRAMES || s_overflow || s_right_count > expected) {
+            if (expected == 0 || expected > GLOVE_RECORD_BUFFER_FRAMES || s_overflow || s_right_count > expected) {
                 error = "RIGHT_FRAME_RANGE";
             } else {
                 uint32_t observed = 0;
@@ -361,7 +361,8 @@ static void toggle_recording(void)
     portEXIT_CRITICAL(&s_capture_lock);
     printf("[CAPTURE_START]%016" PRIx64 ",%" PRId64 "\n", s_capture_session, s_capture_started_us);
     wake_network_task();
-    ESP_LOGI(TAG,"RECORD_START session=%016"PRIx64" GPIO5togglesagain tostop;max5seconds",s_capture_session);
+    ESP_LOGI(TAG, "RECORD_START session=%016" PRIx64 " press GPIO5 again to stop; limit_ms=%u",
+             s_capture_session, GLOVE_RECORD_LIMIT_MS);
 }
 static void report_state(void)
 {
@@ -414,13 +415,13 @@ static void acquisition_task(void *unused)
             portENTER_CRITICAL(&s_capture_lock);
             if(s_busy&&!s_stop_requested_us&&frame.scheduled_us>=s_capture_started_us){
                 s_left_frames[s_left_count++]=frame;
-                limit_reached=s_left_count==MAX_RECORD_FRAMES-5;
+                limit_reached=s_left_count==GLOVE_RECORD_LIMIT_FRAMES;
             }
             portEXIT_CRITICAL(&s_capture_lock);
             if(limit_reached){
                 request_recording_stop();
                 service_left_recording(esp_timer_get_time());
-                ESP_LOGW(TAG,"Max 5 seconds capture reached; automatically stopped");
+                ESP_LOGW(TAG, "Recording limit reached (%u ms); automatically stopped", GLOVE_RECORD_LIMIT_MS);
             }
         }else glove_link_send_frame(&frame);
         if(frame.sequence%250==0){uint16_t detected=0,live=0;imu_get_health_masks(&detected,&live);
@@ -858,8 +859,8 @@ void app_main(void)
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,1024,4096,0,NULL,0));
     ESP_ERROR_CHECK(serial_stream_init());
     if(HAS_SPEAKER){
-        s_left_frames=heap_caps_calloc(MAX_RECORD_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-        s_right_frames=heap_caps_calloc(MAX_RECORD_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s_left_frames=heap_caps_calloc(GLOVE_RECORD_BUFFER_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        s_right_frames=heap_caps_calloc(GLOVE_RECORD_BUFFER_FRAMES,sizeof(imu_frame_t),MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         ESP_ERROR_CHECK(s_left_frames&&s_right_frames?ESP_OK:ESP_ERR_NO_MEM);
         s_staged_frames = heap_caps_malloc(2 * sizeof(*s_staged_frames), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         ESP_ERROR_CHECK(s_staged_frames ? ESP_OK : ESP_ERR_NO_MEM);

@@ -5,7 +5,7 @@
 - 当前串口为左手 COM24、右手 COM15。编译时分别使用 `-Hand left` 和 `-Hand right`。
 - 两只手连接同一WiFi。右手沿用原ESP-NOW链路把真实帧发给左手，左手网关向阿里云公网入口上传两路，由AutoDL识词和组句；不要求电脑开机或与电脑同一局域网。
 - 左手GPIO5按键：接GND，内部上拉；60ms消抖。按一下开始，再按一下结束。上电不自动录制。
-- 每次开始生成新共享session。最多约5秒，达到上限自动停止；请优先录2～4秒短句。
+- 每次开始生成新共享 session。做完整句后再次按左手键停录。连续录制约 12 秒后，固件会自动停录。
 - 持续50Hz采样优先级6；HTTP与本地结果播放在优先级2网络任务中执行。
 - GPIO5开始前需右手ESP-NOW在线。开机后等约15秒使WiFi、传感器与时钟同步稳定。
 - 录制结束后右手通过 ESP-NOW 回报本次首末序号。左手按缺失序号请求补发，收到完整连续的右手帧后封存。300 ms 的截止时间用于报告回执超时或序列缺帧。推理仍按共同时隙裁去两端不配对帧。
@@ -14,13 +14,13 @@
 
 ## 云端地址与配置（2026-11-29，r9）
 
-公网入口为 `http://8.137.118.133`，转发到AutoDL上的TCN＋Qwen服务。该地址只用于HTTP，不需要在末尾加8000端口或接口路径。
+成都公网入口为 `https://8.137.118.133`，由阿里云 Nginx 通过隧道转发到 AutoDL 上的 TCN＋Qwen 服务。
 
 ### r12 正式推理模式
 
 默认构建使用 AutoDL 模型服务的 `/capture/binary` 与 `/capture/finish`。前者在录制时上传双手数据，后者带上末批帧和双手首末序号，服务端检查序号连续性和 20 ms 时隙，然后直接推理。服务端在 `/root/autodl-tmp/glove/runs/recordings` 中保存完整原始二进制 `transport.gim1` 和覆盖范围，原来的推理归档也会保存。
 
-带设备令牌的固件请求使用 `https://yeyouzzz.cn/glove-model`。将私有 `main/test_config.h` 中的 `TEST_SERVER_URL` 填为该地址。轻量服务器经 SSH 隧道转发给 AutoDL。AutoDL 开机后运行 `bash ~/autodl-tmp/glove/start_glove.sh`，确认服务就绪。编译左右手时使用默认模式，省略 `-ValidateCapture`。
+成都入口使用自签名证书。将私有 `main/test_config.h` 中的 `TEST_SERVER_URL` 填为 `https://8.137.118.133`，为左手固件内置 `certs/chengdu-server.pem`。香港入口 `https://yeyouzzz.cn/glove-model` 使用 ESP-IDF 公共信任库。AutoDL 开机后运行 `bash ~/autodl-tmp/glove/start_glove.sh`，确认服务就绪。
 
 串口日志中，`MODEL_SUBMIT` 记录停录到提交和服务响应时间，`MODEL_TEXT` 记录停录到返回文字，`MODEL_AUDIO` 记录停录到首块音频写入 I²S。计时从消抖后的停录开始。音频日志测到 I²S 提交时刻，实听还需要扬声器出声确认。缺帧、内容冲突或错位均报错并停止推理。
 
@@ -36,7 +36,6 @@
 `main/test_config.h` 是私有配置，不放入Git或交付ZIP。包中不含Wi-Fi密码、访问令牌、SSH密钥或带私密配置的预编译镜像。
 网页同样需要访问令牌；`/health`、`/ready`可以先检查云端状态。
 完整官方ESP-TTS库/声音文件及cJSON依赖源码已随包提供，不需要下载模型或运行WSL。
-本次是Windows编译/打包交付，尚未新增烧录或板端公网验证；主机回放不能代替实板结果。
 
 ## 编译烧录
 
@@ -49,6 +48,13 @@
 
 优先在已经初始化的ESP-IDF 6.1 PowerShell终端运行；脚本会使用当前终端的IDF_PATH、IDF_PYTHON_ENV_PATH与工具链。仅本机未初始化时，才回退到D盘既有安装。其他电脑不需要照搬本机D盘路径。
 使用独立build_left/build_right和sdkconfig.left/sdkconfig.right，避免左右手身份串包。
+
+成都左手固件使用独立构建目录和 TCP 接收配置。右手沿用 ESP-NOW 固件。
+
+```powershell
+idf.py -B build_left_chengdu -DIDF_TARGET=esp32s3 -DGLOVE_HAND=left -DSDKCONFIG=build_left_chengdu/sdkconfig '-DSDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.chengdu.defaults' -DGLOVE_MODEL_CA_FILE="$PWD/certs/chengdu-server.pem" build
+idf.py -B build_left_chengdu -p COM11 flash
+```
 
 ## 串口与轻量云端对照
 

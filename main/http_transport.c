@@ -23,6 +23,9 @@ typedef struct { uint8_t *data; size_t size, capacity; bool overflow; } body_t;
 /* The network task reuses one connection per origin. */
 static esp_http_client_handle_t s_client;
 static esp_http_client_handle_t s_validation_client;
+#ifdef GLOVE_MODEL_PRIVATE_CA
+extern const char glove_model_ca_pem[] asm("_binary_glove_model_ca_pem_start");
+#endif
 static esp_err_t on_event(esp_http_client_event_t *event)
 {
     body_t *body=event->user_data;
@@ -44,7 +47,16 @@ static esp_err_t request(esp_http_client_handle_t *cached, const char *origin, c
         esp_http_client_config_t cfg={.url=url,.timeout_ms=timeout_ms,.event_handler=on_event,
             .buffer_size=2048,.buffer_size_tx=2048,.keep_alive_enable=true};
         cfg.disable_auto_redirect = true;
-        if (strncmp(origin, "https://", 8) == 0) cfg.crt_bundle_attach = esp_crt_bundle_attach;
+        if (strncmp(origin, "https://", 8) == 0) {
+#ifdef GLOVE_MODEL_PRIVATE_CA
+            if (cached == &s_client) {
+                cfg.cert_pem = glove_model_ca_pem;
+            } else
+#endif
+            {
+                cfg.crt_bundle_attach = esp_crt_bundle_attach;
+            }
+        }
         *cached=esp_http_client_init(&cfg);
     }
     esp_http_client_handle_t client=*cached;if(!client)return ESP_ERR_NO_MEM;

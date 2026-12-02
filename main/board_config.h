@@ -28,6 +28,11 @@
 
 #define IMU_SAMPLE_INTERVAL_MS  20
 
+#define GLOVE_RECORD_LIMIT_MS       12000u
+#define GLOVE_RECORD_LIMIT_FRAMES   (GLOVE_RECORD_LIMIT_MS / IMU_SAMPLE_INTERVAL_MS)
+/* Both gloves keep an extra 400 ms of frames for the right-hand STOP exchange. */
+#define GLOVE_RECORD_BUFFER_FRAMES  (GLOVE_RECORD_LIMIT_FRAMES + 400u / IMU_SAMPLE_INTERVAL_MS)
+
 /*
  * 串口逐帧输出原始数据，供上位机采集：
  *   [DATA]<timestamp_ms>,<left|right>,<IMU0 六轴>,...,<IMU9 六轴>,<IMU10 九轴>\n

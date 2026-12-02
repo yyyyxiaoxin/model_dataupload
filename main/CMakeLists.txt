@@ -3,6 +3,12 @@ idf_component_register(
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_event esp_netif nvs_flash esp_http_client esp_timer esp_driver_gpio esp_driver_uart esp_driver_i2c esp_driver_i2s esp_partition esp_tts espressif__cjson mbedtls
 )
+set(GLOVE_MODEL_CA_FILE "" CACHE FILEPATH "PEM trust anchor for the model HTTPS endpoint")
+if(GLOVE_MODEL_CA_FILE)
+    configure_file("${GLOVE_MODEL_CA_FILE}" "${CMAKE_CURRENT_BINARY_DIR}/glove_model_ca.pem" COPYONLY)
+    target_add_binary_data(${COMPONENT_LIB} "${CMAKE_CURRENT_BINARY_DIR}/glove_model_ca.pem" TEXT)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE GLOVE_MODEL_PRIVATE_CA=1)
+endif()
 if(GLOVE_VALIDATE_CAPTURE)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE GLOVE_VALIDATE_CAPTURE=1)
 endif()

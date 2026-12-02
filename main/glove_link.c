@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 
+#include "board_config.h"
 #include "esp_check.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
@@ -39,7 +40,6 @@
 #define GL_CONTROL_STOP_ACK 5u
 #define GL_CONTROL_REPLAY 6u
 #define GL_CONTROL_TIMEOUT_MS 5000u
-#define GL_REPLAY_FRAMES 250u
 #define GL_REPLAY_PER_SCAN 8u
 #define GL_REPLAY_MAX_SCANS 4u
 
@@ -393,7 +393,7 @@ esp_err_t glove_link_init(void)
     }
 
 #if CONFIG_GLOVE_HAND_RIGHT
-    s_replay_frames = heap_caps_calloc(GL_REPLAY_FRAMES, sizeof(*s_replay_frames),
+    s_replay_frames = heap_caps_calloc(GLOVE_RECORD_BUFFER_FRAMES, sizeof(*s_replay_frames),
                                       MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     ESP_RETURN_ON_FALSE(s_replay_frames != NULL, ESP_ERR_NO_MEM, TAG, "无法分配缺帧重传缓存");
 #endif
@@ -420,7 +420,7 @@ static void replay_requested_frames(glove_link_control_t *request)
         const uint32_t bit = (uint32_t)__builtin_ctz(missing);
         const uint32_t sequence = request->heartbeat + bit;
         const uint32_t offset = sequence - s_stop_reply.heartbeat;
-        if (offset < GL_REPLAY_FRAMES) {
+        if (offset < GLOVE_RECORD_BUFFER_FRAMES) {
             const glove_link_packet_t *saved = &s_replay_frames[offset];
             if (saved->session == request->recording && saved->sequence == sequence) {
                 if (esp_now_send(s_broadcast, (const uint8_t *)saved, sizeof(*saved)) != ESP_OK) break;
@@ -597,7 +597,7 @@ esp_err_t glove_link_send_frame(const imu_frame_t *frame)
         s_first_sequence = frame->sequence;
     }
     const uint32_t offset = frame->sequence - s_first_sequence;
-    if (offset < GL_REPLAY_FRAMES) s_replay_frames[offset] = packet;
+    if (offset < GLOVE_RECORD_BUFFER_FRAMES) s_replay_frames[offset] = packet;
     s_previous_packet = packet;
     if (err == ESP_OK) {
         ++s_tx_frames;
