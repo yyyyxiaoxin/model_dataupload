@@ -8,7 +8,8 @@
 #define GLOVE_GIM1_FRAME_BYTES 174
 #define GLOVE_GIM1_MAX_HEADER_BYTES 48
 #define GLOVE_VALIDATION_BATCH_FRAMES 20
-#define GLOVE_MODEL_BATCH_FRAMES 50
+#define GLOVE_MODEL_LIVE_BATCH_FRAMES 50
+#define GLOVE_MODEL_BATCH_FRAMES 100
 #define GLOVE_MODEL_FINISH_BYTES 44
 
 size_t glove_gim1_encode(uint8_t *packet, bool right, const imu_frame_t *frames,

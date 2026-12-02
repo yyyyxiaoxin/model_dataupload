@@ -74,14 +74,8 @@ static void wifi_event_handler(void *arg, esp_event_base_t base,
         ESP_LOGI(TAG, "获得局域网IP: " IPSTR, IP2STR(&event->ip_info.ip));
     } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         s_got_ip = false;
-        if (GLOVE_VALIDATE_CAPTURE) {
-            static uint8_t last_reason;
-            const wifi_event_sta_disconnected_t *event = data;
-            if (event->reason != last_reason) {
-                last_reason = event->reason;
-                ESP_LOGW(TAG, "WIFI_DISCONNECTED role=%s reason=%u", ROLE, (unsigned)event->reason);
-            }
-        }
+        const wifi_event_sta_disconnected_t *event = data;
+        ESP_LOGW(TAG, "WIFI_DISCONNECTED role=%s reason=%u", ROLE, (unsigned)event->reason);
         esp_wifi_connect();
     }
 }
@@ -596,6 +590,7 @@ static void validation_network_loop(void)
 
 #define MODEL_BATCH_THRESHOLD 14
 #define MODEL_FRAME_TIMEOUT_MS 1000
+#define MODEL_FINISH_TIMEOUT_MS 2000
 #define MODEL_HEALTH_TIMEOUT_MS 2500
 #define MODEL_RESULT_TIMEOUT_MS 1550
 #define MODEL_RECOVERY_US 8000000
@@ -701,8 +696,9 @@ static void model_network_loop(uint8_t *packet)
                 err = ESP_ERR_TIMEOUT;
             } else if (s_got_ip && now >= retry_at && (!stopped || sealed)) {
                 size_t staged[2] = {0};
+                const size_t batch_limit = sealed ? GLOVE_MODEL_BATCH_FRAMES : GLOVE_MODEL_LIVE_BATCH_FRAMES;
                 size_t pending = stage_batch(sealed, uploads ? MODEL_BATCH_THRESHOLD : 4,
-                                             STAGED_FRAMES, staged);
+                                             batch_limit, staged);
                 if (pending > pending_peak) pending_peak = pending;
                 bool finishing = sealed && pending == staged[0] + staged[1];
                 size_t length = 0;
@@ -722,10 +718,19 @@ static void model_network_loop(uint8_t *packet)
                     const char *path = task_path[0] ? task_path : finishing ? "/capture/finish" : "/capture/binary";
                     cJSON *reply = NULL;
                     int status = 0;
+                    int timeout_ms = MODEL_FRAME_TIMEOUT_MS;
+                    if (task_path[0]) timeout_ms = MODEL_RESULT_TIMEOUT_MS;
+                    else if (finishing) timeout_ms = MODEL_FINISH_TIMEOUT_MS;
                     int64_t sent_at = esp_timer_get_time();
                     esp_err_t sent = model_request(path, length ? packet : NULL, length,
-                                                   finishing || task_path[0] ? MODEL_RESULT_TIMEOUT_MS :
-                                                   MODEL_FRAME_TIMEOUT_MS, &status, &reply);
+                                                   timeout_ms, &status, &reply);
+                    int64_t response_ms = (esp_timer_get_time() - sent_at) / 1000;
+                    if (!finishing && !task_path[0]) {
+                        ESP_LOGI(TAG, "MODEL_BATCH session=%s sealed=%d left=%u right=%u pending=%u "
+                                 "response_ms=%" PRId64 " http=%d status=%s",
+                                 id, sealed, (unsigned)staged[0], (unsigned)staged[1], (unsigned)pending,
+                                 response_ms, status, esp_err_to_name(sent));
+                    }
                     if (sent != ESP_OK) {
                         if (model_retryable(status)) retry_at = esp_timer_get_time() + 75000;
                         else {
@@ -766,7 +771,7 @@ static void model_network_loop(uint8_t *packet)
                                     ESP_LOGI(TAG, "MODEL_SUBMIT session=%s task=%s stop_to_submit_ms=%" PRId64
                                              " response_ms=%" PRId64 " final_left=%u final_right=%u",
                                              id, job->valuestring, (sent_at - stopped) / 1000,
-                                             (esp_timer_get_time() - sent_at) / 1000,
+                                             response_ms,
                                              (unsigned)staged[0], (unsigned)staged[1]);
                                 }
                             }
