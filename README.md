@@ -29,13 +29,23 @@
 
 首次解压后，复制 `main/test_config.example.h` 为 `main/test_config.h`，填写：
 
-- `TEST_WIFI_SSID`、`TEST_WIFI_PASSWORD`：两只手实际连接的Wi-Fi。
 - `TEST_SERVER_URL`：r12 正式固件填写模型服务的 HTTPS 入口。原公网 HTTP 地址可检查公开的 `/ready`。
 - `TEST_TOKEN`：向项目负责人单独获取访问令牌，并替换模板占位符。令牌不能留空，否则上传/查询返回401。
 
 `main/test_config.h` 是私有配置，不放入Git或交付ZIP。包中不含Wi-Fi密码、访问令牌、SSH密钥或带私密配置的预编译镜像。
 网页同样需要访问令牌；`/health`、`/ready`可以先检查云端状态。
 完整官方ESP-TTS库/声音文件及cJSON依赖源码已随包提供，不需要下载模型或运行WSL。
+
+## EspBluFi 蓝牙配网
+
+1. 给手套上电，在 EspBluFi 中扫描并连接 `BLUFI-Left`（左手）或 `BLUFI-Right`（右手）。
+2. 在设备页面打开 **Configure**（配置）。如果要加密本次蓝牙传输，可先执行 **Negotiate Security**（协商安全）。
+3. 模式选 **Station/STA**，输入 2.4 GHz Wi‑Fi 名称和密码，提交后等待连接成功。两只手应使用同一热点，以便 ESP-NOW 使用同一信道。
+4. 拿到 IP 后，手套将凭据写入 NVS，下次上电自动连接。串口分别打印 `WIFI_GOT_IP` 和 `BLUFI_WIFI_SAVED`。
+
+更换热点时，在当前手机断开蓝牙后，用另一部手机扫描同一手套并提交新热点。手套会先断开旧 Wi‑Fi 再尝试新热点，新热点连接失败时会尝试恢复最后一次保存的 Wi‑Fi。
+
+从硬编码 Wi‑Fi 的旧固件升级后，请为每只手套配网一次。
 
 ## 编译烧录
 

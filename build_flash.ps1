@@ -54,7 +54,7 @@ $gloveIdf=Join-Path $env:IDF_PATH 'tools\idf.py'
 if(-not (Test-Path $glovePython)){throw "Missing ESP-IDF Python: $glovePython"}
 if(-not (Test-Path $gloveIdf)){throw "Missing ESP-IDF tools: $gloveIdf"}
 if(-not (Test-Path (Join-Path $PSScriptRoot 'main\test_config.h'))){
-    throw 'Copy main/test_config.example.h to main/test_config.h and fill Wi-Fi and access token before building.'
+    throw 'Copy main/test_config.example.h to main/test_config.h and fill in the server URL and access token before building.'
 }
 Set-Location -LiteralPath $PSScriptRoot
 if(-not $Port){$Port=if($Hand -eq 'left'){'COM24'}else{'COM15'}}

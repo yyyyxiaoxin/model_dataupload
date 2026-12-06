@@ -3,7 +3,6 @@
 #include <string.h>
 #include <stdlib.h>
 #include <math.h>
-#include <stdatomic.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "board_config.h"
@@ -15,23 +14,18 @@
 #include "imu_calibration.h"
 #include "glove_sync.h"
 #include "glove_link.h"
+#include "glove_wifi.h"
 #include "glove_recording.h"
 
 #include "cJSON.h"
-#include "esp_check.h"
 #include "esp_err.h"
-#include "esp_event.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
-#include "esp_netif.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
-#include "nvs_flash.h"
 
-#include "test_config.h"
 #include "max98357a_audio.h"
 #include "local_tts.h"
 #include "serial_stream.h"
@@ -60,71 +54,8 @@ static const char *volatile s_phase="idle",*volatile s_error="";
 static volatile uint32_t s_uploaded;
 static local_tts_stats_t s_tts_stats;
 static void report_state(void);
-static atomic_bool s_got_ip;
-
-static void wifi_event_handler(void *arg, esp_event_base_t base,
-                               int32_t id, void *data)
-{
-    (void)arg;
-    (void)data;
-    if (base == WIFI_EVENT && id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
-    } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
-        s_got_ip = true;
-        ip_event_got_ip_t *event = data;
-        ESP_LOGI(TAG, "获得局域网IP: " IPSTR, IP2STR(&event->ip_info.ip));
-    } else if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
-        s_got_ip = false;
-        const wifi_event_sta_disconnected_t *event = data;
-        ESP_LOGW(TAG, "WIFI_DISCONNECTED role=%s reason=%u", ROLE, (unsigned)event->reason);
-        esp_wifi_connect();
-    }
-}
-
-static esp_err_t wifi_init(void)
-{
-    esp_err_t nvs=nvs_flash_init();
-    if(nvs==ESP_ERR_NVS_NO_FREE_PAGES||nvs==ESP_ERR_NVS_NEW_VERSION_FOUND){ESP_ERROR_CHECK(nvs_flash_erase());nvs=nvs_flash_init();}
-    ESP_RETURN_ON_ERROR(nvs,TAG,"NVS init failed");
-    ESP_RETURN_ON_ERROR(esp_netif_init(), TAG, "网络接口初始化失败");
-    ESP_RETURN_ON_ERROR(esp_event_loop_create_default(), TAG, "事件循环初始化失败");
-    esp_netif_create_default_wifi_sta();
-
-    wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
-    ESP_RETURN_ON_ERROR(esp_wifi_init(&init), TAG, "Wi-Fi初始化失败");
-    ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(WIFI_EVENT,
-                        ESP_EVENT_ANY_ID, wifi_event_handler, NULL, NULL),
-                        TAG, "注册Wi-Fi事件失败");
-    ESP_RETURN_ON_ERROR(esp_event_handler_instance_register(IP_EVENT,
-                        IP_EVENT_STA_GOT_IP, wifi_event_handler, NULL, NULL),
-                        TAG, "注册IP事件失败");
-
-    wifi_config_t config = {0};
-    strncpy((char *)config.sta.ssid, TEST_WIFI_SSID,
-            sizeof(config.sta.ssid) - 1);
-    strncpy((char *)config.sta.password, TEST_WIFI_PASSWORD,
-            sizeof(config.sta.password) - 1);
-    config.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    config.sta.pmf_cfg.capable = true;
-    ESP_RETURN_ON_ERROR(esp_wifi_set_mode(WIFI_MODE_STA), TAG, "设置STA失败");
-    ESP_RETURN_ON_ERROR(esp_wifi_set_config(WIFI_IF_STA, &config),
-                        TAG, "设置Wi-Fi失败");
-    ESP_RETURN_ON_ERROR(esp_wifi_start(), TAG, "启动Wi-Fi失败");
-    ESP_ERROR_CHECK(esp_wifi_set_ps(WIFI_PS_NONE));
-
-    for (int i = 0; i < 100; ++i) {
-        if (esp_netif_get_handle_from_ifkey("WIFI_STA_DEF") &&
-            esp_netif_get_ip_info(esp_netif_get_handle_from_ifkey("WIFI_STA_DEF"),
-                                  &(esp_netif_ip_info_t){0}) == ESP_OK) {
-            vTaskDelay(pdMS_TO_TICKS(50));
-        }
-        vTaskDelay(pdMS_TO_TICKS(50));
-    }
-    ESP_LOGI(TAG, "Wi-Fi初始化完成，等待热点连接");
-    return ESP_OK;
-}
-
 static char *s_reply;
+
 static esp_err_t get_json(const char *path,cJSON **out)
 {
     int code=0;esp_err_t err=glove_http_json("GET",path,NULL,s_reply,32768,&code);
@@ -529,7 +460,7 @@ static void validation_network_loop(void)
             char id[17];
             snprintf(id, sizeof(id), "%016" PRIx64, session);
             const bool expired = sealed && now - seal_us >= 15000000;
-            if (stop_us && !stop_confirmed && !expired && s_got_ip && now >= stop_retry_at) {
+            if (stop_us && !stop_confirmed && !expired && glove_wifi_has_ip() && now >= stop_retry_at) {
                 int64_t ack_us;
                 uint64_t server_us;
                 if (glove_validation_send_stop(id, stop_us, &ack_us, &server_us) == ESP_OK) {
@@ -544,7 +475,7 @@ static void validation_network_loop(void)
                                          frame_requests == 0 ? 4 : GLOVE_VALIDATION_BATCH_FRAMES,
                                          GLOVE_VALIDATION_BATCH_FRAMES, staged);
             if (pending > pending_peak) pending_peak = pending;
-            if (!expired && s_got_ip && now >= frames_retry_at && (staged[0] || staged[1])) {
+            if (!expired && glove_wifi_has_ip() && now >= frames_retry_at && (staged[0] || staged[1])) {
                 ++frame_requests;
                 esp_err_t err = glove_validation_send_frames(id, s_staged_frames[0], staged[0],
                                                              s_staged_frames[1], staged[1]);
@@ -559,7 +490,7 @@ static void validation_network_loop(void)
                 capture_bounds(first, last);
                 const char *error = validation_capture_error(stop_confirmed, pending);
                 int64_t ack_us = 0;
-                esp_err_t err = s_got_ip ? glove_validation_finish(id, first, last, error, &ack_us) : ESP_ERR_TIMEOUT;
+                esp_err_t err = glove_wifi_has_ip() ? glove_validation_finish(id, first, last, error, &ack_us) : ESP_ERR_TIMEOUT;
                 if (err != ESP_OK && err != ESP_ERR_NOT_FINISHED && !expired) {
                     finish_retry_at = esp_timer_get_time() + 150000;
                     continue;
@@ -570,7 +501,7 @@ static void validation_network_loop(void)
                     printf("[SERVER_CAPTURE_ACK]%s,%" PRId64 ",%s\n", id, ack_us, status);
                 ESP_LOGI(TAG, "VALIDATION_DONE session=%s status=%s pending_peak=%u frame_requests=%u "
                          "unconfirmed=%u ip=%d stop_confirmed=%d error=%s", id, status,
-                         (unsigned)pending_peak, frame_requests, (unsigned)pending, (bool)s_got_ip,
+                         (unsigned)pending_peak, frame_requests, (unsigned)pending, (bool)glove_wifi_has_ip(),
                          stop_confirmed, error ? error : esp_err_to_name(err));
                 portENTER_CRITICAL(&s_capture_lock);
                 s_phase = err == ESP_OK ? "done" : "error";
@@ -578,7 +509,7 @@ static void validation_network_loop(void)
                 s_upload_ready = false;
                 portEXIT_CRITICAL(&s_capture_lock);
             }
-        } else if (s_got_ip && now >= health_at) {
+        } else if (glove_wifi_has_ip() && now >= health_at) {
             const esp_err_t err = glove_http_validation_health();
             if (!cloud_ready && err == ESP_OK) ESP_LOGI(TAG, "VALIDATION_READY HTTPS connection ready");
             cloud_ready = err == ESP_OK;
@@ -695,7 +626,7 @@ static void model_network_loop(uint8_t *packet)
             } else if (sealed && now - sealed_at >= MODEL_RECOVERY_US) {
                 s_error = "MODEL_CAPTURE_TIMEOUT";
                 err = ESP_ERR_TIMEOUT;
-            } else if (s_got_ip && now >= retry_at && (!stopped || sealed)) {
+            } else if (glove_wifi_has_ip() && now >= retry_at && (!stopped || sealed)) {
                 size_t staged[2] = {0};
                 const size_t batch_limit = sealed ? GLOVE_MODEL_BATCH_FRAMES : GLOVE_MODEL_LIVE_BATCH_FRAMES;
                 size_t pending = stage_batch(sealed, uploads ? MODEL_BATCH_THRESHOLD : 4,
@@ -792,7 +723,7 @@ static void model_network_loop(uint8_t *packet)
                 capture_done(err);
                 report_state();
             }
-        } else if (s_got_ip && now >= health_at) {
+        } else if (glove_wifi_has_ip() && now >= health_at) {
             cJSON *reply = NULL;
             int status = 0;
             esp_err_t err = model_request("/capture/health", NULL, 0, MODEL_HEALTH_TIMEOUT_MS, &status, &reply);
@@ -867,7 +798,7 @@ void app_main(void)
         esp_err_t audio=max98357a_audio_init();ESP_LOGI(TAG,"Speaker init=%s",esp_err_to_name(audio));
         esp_err_t tts=local_tts_init();ESP_LOGI(TAG,"Local TTS init=%s",esp_err_to_name(tts));
     }
-    ESP_ERROR_CHECK(wifi_init());ESP_ERROR_CHECK(glove_link_init());
+    ESP_ERROR_CHECK(glove_wifi_init());ESP_ERROR_CHECK(glove_link_init());
     if(HAS_SPEAKER)glove_link_register_rx_cb(remote_frame);
     xTaskCreate(acquisition_task,"acquisition",8192,NULL,6,NULL);
     xTaskCreate(network_task,"network",HAS_SPEAKER?20480:12288,NULL,2,NULL);

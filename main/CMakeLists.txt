@@ -1,5 +1,6 @@
 idf_component_register(
-    SRCS "main.c" "serial_stream.c" "local_tts.c" "max98357a_audio.c" "http_transport.c" "validation_upload.c" "imu_acquisition.c" "imu_calibration.c" "mpu6050.c" "icm20948.c" "tca9548a.c" "glove_recording.c" "glove_link.c" "glove_sync.c"
+    PRIV_REQUIRES bt
+    SRCS "glove_wifi.c" "blufi_security.c" "main.c" "serial_stream.c" "local_tts.c" "max98357a_audio.c" "http_transport.c" "validation_upload.c" "imu_acquisition.c" "imu_calibration.c" "mpu6050.c" "icm20948.c" "tca9548a.c" "glove_recording.c" "glove_link.c" "glove_sync.c"
     INCLUDE_DIRS "."
     REQUIRES esp_wifi esp_event esp_netif nvs_flash esp_http_client esp_timer esp_driver_gpio esp_driver_uart esp_driver_i2c esp_driver_i2s esp_partition esp_tts espressif__cjson mbedtls
 )

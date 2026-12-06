@@ -1,7 +1,5 @@
 #pragma once
 
-#define TEST_WIFI_SSID "设置热点名称"
-#define TEST_WIFI_PASSWORD "设置热点密码"
 #define TEST_SERVER_URL "https://replace-with-model-gateway"
 #define TEST_DEVICE_ID "glove-left-001"
 #define TEST_HAND "left"
