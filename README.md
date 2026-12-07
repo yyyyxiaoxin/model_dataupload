@@ -20,7 +20,7 @@
 
 默认构建使用 AutoDL 模型服务的 `/capture/binary` 与 `/capture/finish`。前者在录制时上传双手数据，后者带上末批帧和双手首末序号，服务端检查序号连续性和 20 ms 时隙，然后直接推理。服务端在 `/root/autodl-tmp/glove/runs/recordings` 中保存完整原始二进制 `transport.gim1` 和覆盖范围，原来的推理归档也会保存。
 
-成都入口使用自签名证书。将私有 `main/test_config.h` 中的 `TEST_SERVER_URL` 填为 `https://8.137.118.133`，为左手固件内置 `certs/chengdu-server.pem`。香港入口 `https://yeyouzzz.cn/glove-model` 使用 ESP-IDF 公共信任库。AutoDL 开机后运行 `bash ~/autodl-tmp/glove/start_glove.sh`，确认服务就绪。
+成都入口使用自签名证书。将私有 `main/test_config.h` 中的 `TEST_SERVER_URL` 填为 `https://8.137.118.133`，构建时会为左手固件自动内置 `certs/chengdu-server.pem`。香港入口 `https://yeyouzzz.cn/glove-model` 使用 ESP-IDF 公共信任库。AutoDL 开机后运行 `bash ~/autodl-tmp/glove/start_glove.sh`，确认服务就绪。
 
 串口日志中，`MODEL_SUBMIT` 记录停录到提交和服务响应时间，`MODEL_TEXT` 记录停录到返回文字，`MODEL_AUDIO` 记录停录到首块音频写入 I²S。计时从消抖后的停录开始。音频日志测到 I²S 提交时刻，实听还需要扬声器出声确认。缺帧、内容冲突或错位均报错并停止推理。
 
