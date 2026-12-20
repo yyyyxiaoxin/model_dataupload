@@ -29,6 +29,7 @@
 #include "max98357a_audio.h"
 #include "local_tts.h"
 #include "serial_stream.h"
+#include "wifi_preview.h"
 #include "validation_upload.h"
 
 #ifndef GLOVE_VALIDATE_CAPTURE
@@ -341,6 +342,7 @@ static void acquisition_task(void *unused)
         else glove_link_service_recording();
         if(err!=ESP_OK)continue;
         serial_stream_push(&frame);
+        wifi_preview_push(&frame);
         if(HAS_SPEAKER){
             bool limit_reached=false;
             portENTER_CRITICAL(&s_capture_lock);
@@ -784,7 +786,7 @@ void app_main(void)
     ESP_LOGI(TAG,"Glove firmware r12 role=%s device=%s capture=%s",ROLE,DEVICE,
              GLOVE_VALIDATE_CAPTURE ? "recorder" : "inference");
     ESP_LOGI(TAG,"SENSOR_RANGE CH0-9 accel=+-8g gyro=+-2000dps; CH10 accel=+-4g gyro=+-2000dps; raw int16 upload");
-    ESP_LOGI(TAG,"CALIBRATION profile=%s measured=left_CH0-7 nominal=left_CH8-10,right_CH0-10; diagnostic only",imu_calibration_version());
+    ESP_LOGI(TAG,"CALIBRATION profile=%s measured=left_CH0-10,right_CH0-10; diagnostic only",imu_calibration_version());
     cJSON_Hooks json_hooks={.malloc_fn=json_allocate,.free_fn=free};cJSON_InitHooks(&json_hooks);
     s_commands=xQueueCreate(4,sizeof(command_t));ESP_ERROR_CHECK(s_commands?ESP_OK:ESP_ERR_NO_MEM);
     ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0,1024,4096,0,NULL,0));
@@ -798,7 +800,9 @@ void app_main(void)
         esp_err_t audio=max98357a_audio_init();ESP_LOGI(TAG,"Speaker init=%s",esp_err_to_name(audio));
         esp_err_t tts=local_tts_init();ESP_LOGI(TAG,"Local TTS init=%s",esp_err_to_name(tts));
     }
-    ESP_ERROR_CHECK(glove_wifi_init());ESP_ERROR_CHECK(glove_link_init());
+    ESP_ERROR_CHECK(glove_wifi_init());
+    if (wifi_preview_init() != ESP_OK) ESP_LOGW(TAG, "Wi-Fi preview unavailable");
+    ESP_ERROR_CHECK(glove_link_init());
     if(HAS_SPEAKER)glove_link_register_rx_cb(remote_frame);
     xTaskCreate(acquisition_task,"acquisition",8192,NULL,6,NULL);
     xTaskCreate(network_task,"network",HAS_SPEAKER?20480:12288,NULL,2,NULL);
