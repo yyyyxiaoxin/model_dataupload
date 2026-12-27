@@ -120,6 +120,7 @@ esp_err_t max98357a_audio_init(void)
 
     i2s_chan_config_t channel_config =
         I2S_CHANNEL_DEFAULT_CONFIG(I2S_NUM_AUTO, I2S_ROLE_MASTER);
+    channel_config.auto_clear_after_cb=true;
     ESP_RETURN_ON_ERROR(i2s_new_channel(&channel_config, &s_tx_channel, NULL),
                         TAG, "创建I2S发送通道失败");
 

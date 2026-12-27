@@ -67,7 +67,9 @@ if(-not $BuildDirectory){
 }
 $gloveMode=if($ValidateCapture){'ON'}else{'OFF'}
 $demoMode=if($Demo){'ON'}else{'OFF'}
-$gloveArguments=@('-D',"GLOVE_DEMO=$demoMode",'-B',$BuildDirectory,'-D','IDF_TARGET=esp32s3','-D',"GLOVE_HAND=$Hand",'-D',"GLOVE_VALIDATE_CAPTURE=$gloveMode",'-D',"SDKCONFIG=sdkconfig.$Hand",'-D','SDKCONFIG_DEFAULTS=sdkconfig.defaults')
+$defaults='sdkconfig.defaults'
+if($Demo -and $Hand -eq 'left'){$defaults+=';sdkconfig.chengdu.defaults'}
+$gloveArguments=@('-D',"GLOVE_DEMO=$demoMode",'-B',$BuildDirectory,'-D','IDF_TARGET=esp32s3','-D',"GLOVE_HAND=$Hand",'-D',"GLOVE_VALIDATE_CAPTURE=$gloveMode",'-D',"SDKCONFIG=sdkconfig.$Hand",'-D',"SDKCONFIG_DEFAULTS=$defaults")
 & $glovePython $gloveIdf @gloveArguments build
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 if(-not $BuildOnly){

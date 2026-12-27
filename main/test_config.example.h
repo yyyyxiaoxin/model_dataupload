@@ -1,6 +1,6 @@
 #pragma once
 
-#define TEST_SERVER_URL "https://replace-with-model-gateway"
+#define TEST_SERVER_URL "https://8.137.118.133"
 #define TEST_DEVICE_ID "glove-left-001"
 #define TEST_HAND "left"
 #define TEST_SESSION "test-session-001"

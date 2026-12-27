@@ -419,13 +419,19 @@ static void metric(cJSON *obj,const char *key,int64_t us)
 {
     if(us>=0)cJSON_AddNumberToObject(obj,key,us/1000);
 }
+void demo_stream_started(void)
+{
+    s_phase="playing";
+    publish();
+}
 static esp_err_t render(const char *input,bool translate,bool silent,int64_t stopped,cJSON *model)
 {
     int64_t received=esp_timer_get_time();
     speaking=true;s_phase="synth";publish();
     bool local=demo_local && !translate;
     uint8_t *pcm=NULL;
-    size_t bytes=960000;
+    size_t bytes=242100;
+    speech_times_t live={0};
     esp_err_t err=ESP_OK;
     cJSON *result=cJSON_CreateObject(),*timing=cJSON_AddObjectToObject(result,"timing"),*meta=NULL;
     const char *out=input;
@@ -440,19 +446,31 @@ static esp_err_t render(const char *input,bool translate,bool silent,int64_t sto
     if(!local){
         pcm=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
         int64_t before=esp_timer_get_time();
-        err=pcm?glove_speech(input,translate?(demo_local?'l':'t'):'s',pcm,&bytes):ESP_ERR_NO_MEM;
-        metric(timing,"request_ms",esp_timer_get_time()-before);
+        err=pcm?glove_speech(input,translate?(demo_local?'f':'e'):'d',pcm,&bytes,silent || !glove_volume,&live):ESP_ERR_NO_MEM;
+        metric(timing,"request_ms",live.received-before);
+        metric(timing,"connect_ms",live.sent-before);
+        metric(timing,"header_ms",live.headers-before);
+        metric(timing,"board_first_ms",live.first_data-before);
+        metric(timing,"write_ms",live.first_write-before);
+        if(live.first_write){
+            if(stopped)metric(timing,"start_ms",live.first_write-stopped);
+            metric(timing,"play_ms",live.last_write-live.first_write);
+            cJSON_AddNumberToObject(timing,"gaps",live.gaps);
+        }
+        ESP_LOGI(TAG,"LIVE http=%d played=%u",live.status,(unsigned)live.played);
         if(err==ESP_OK){
             size_t n=bytes>=2?(pcm[0]|(pcm[1]<<8)):0;
-            if(n && n+2<=bytes)meta=cJSON_ParseWithLength((char*)pcm+2,n);
+            if(n && n+10<=bytes)meta=cJSON_ParseWithLength((char*)pcm+2,n);
             cJSON *text=cJSON_GetObjectItem(meta,"text");
             if(!cJSON_IsString(text))err=ESP_ERR_INVALID_RESPONSE;
             else{
                 out=text->valuestring;
                 local=cJSON_IsTrue(cJSON_GetObjectItem(meta,"local"));
-                bytes-=n+2;
-                memmove(pcm,pcm+n+2,bytes);
-                if(!local && (!bytes || bytes%2))err=ESP_ERR_INVALID_SIZE;
+                uint32_t cloud_ms=0;
+                memcpy(&cloud_ms,pcm+bytes-4,4);
+                if(!local)cJSON_AddNumberToObject(timing,"cloud_ms",cloud_ms);
+                bytes-=n+10;
+                if(!local && (!bytes || live.played!=bytes))err=ESP_ERR_INVALID_SIZE;
                 const char *names[]={"first_ms","cloud_ms","translate_ms"};
                 for(int i=0;i<3;i++){
                     cJSON *v=cJSON_GetObjectItem(meta,names[i]);
@@ -460,12 +478,12 @@ static esp_err_t render(const char *input,bool translate,bool silent,int64_t sto
                 }
             }
         }
-        if(err!=ESP_OK && !translate && !silent){local=true;err=ESP_OK;}
+        if(err!=ESP_OK && !live.first_write && !translate && !silent){local=true;err=ESP_OK;}
     }
     if(translate)cJSON_AddStringToObject(result,"source",input);
     cJSON_AddStringToObject(result,"text",out);
     cJSON_AddStringToObject(result,"voice_name",local?(demo_local?"ESP 本地":"ESP 本地（回退）"):(demo_local?"千夏（英文）":"千夏"));
-    if(err==ESP_OK && !silent && glove_volume){
+    if(err==ESP_OK && local && !silent && glove_volume){
         s_phase="playing";publish();
         int64_t first=0;
         if(local){
@@ -473,13 +491,6 @@ static esp_err_t render(const char *input,bool translate,bool silent,int64_t sto
             err=local_tts_speak(out,&s_tts_stats);
             first=s_tts_stats.first_i2s_us;
             cJSON_AddNumberToObject(timing,"local_ms",s_tts_stats.synthesis_ms);
-        }else{
-            err=max98357a_stream_begin();
-            if(err==ESP_OK){
-                first=esp_timer_get_time();
-                err=max98357a_stream_pcm((int16_t*)pcm,bytes/2);
-                max98357a_stream_end();
-            }
         }
         if(first){
             if(stopped)metric(timing,"start_ms",first-stopped);
@@ -924,7 +935,7 @@ static void model_network_loop(uint8_t *packet)
             bool desired=sentence;
             const char *body=desired?"{\"mode\":\"continuous\"}":"{\"mode\":\"50\"}";
             int status=0;
-            esp_err_t mode_err=glove_http_json("POST","/trial/api/mode",body,s_reply,32768,&status);
+            esp_err_t mode_err=glove_http_json("POST","/capture/mode",body,s_reply,32768,&status);
             ESP_LOGI(TAG,"DEMO_MODE sentence=%d http=%d",desired,status);
             if(mode_err==ESP_OK){selected=desired;online=ready=true;refresh=now+1200000000LL;}
             attempt=mode_err==ESP_OK?0:now+4000000;
@@ -1073,6 +1084,11 @@ static void model_network_loop(uint8_t *packet)
         }
         if(busy)continue;
         if(!strcmp(command.text,"eyecheck")){demo_input(7);continue;}
+        if(!strcmp(command.text,"livecheck")){
+            if(waiting || speaking || demo_local)continue;
+            render("你好，请问附近的地铁站应该怎么走？",false,true,0,NULL);
+            s_phase="idle";publish();continue;
+        }
         if(!strcmp(command.text,"speechcheck")){
             render("hello",true,true,0,NULL);
             render("你好",true,true,0,NULL);

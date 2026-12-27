@@ -14,4 +14,10 @@ esp_err_t glove_http_model_capture(const char *path, const void *data, size_t le
                                     char *response, size_t size, int timeout_ms, int *status);
 
 #include <stdbool.h>
-esp_err_t glove_speech(const char *text, char mode, uint8_t *audio, size_t *bytes);
+typedef struct {
+    int64_t sent, headers, first_data, received, first_write, last_write;
+    unsigned gaps;
+    size_t played;
+    int status;
+} speech_times_t;
+esp_err_t glove_speech(const char *text, char mode, uint8_t *audio, size_t *bytes, bool silent, speech_times_t *times);
