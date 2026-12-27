@@ -1,4 +1,6 @@
 #include "wifi_preview.h"
+#include "nvs.h"
+extern volatile uint8_t glove_volume;
 #include "glove_identity.h"
 #include "validation_upload.h"
 #include "board_config.h"
@@ -75,6 +77,12 @@ static void preview_task(void *unused)
 {
     (void)unused;
     esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    nvs_handle_t store=0;
+    uint8_t saved=12;
+    if(GLOVE_HAND_ID==0 && nvs_open("speaker",NVS_READWRITE,&store)==ESP_OK){
+        if(nvs_get_u8(store,"volume",&saved)==ESP_OK && saved<=100) glove_volume=saved;
+    }
+    int64_t dirty=0;
     char session[17];
     snprintf(session, sizeof(session), "preview-%08" PRIx32, esp_random());
     esp_err_t init = battery_init();
@@ -120,6 +128,25 @@ static void preview_task(void *unused)
             }
         }
         const int64_t now = esp_timer_get_time();
+        if(fd>=0 && GLOVE_HAND_ID==0){
+            uint8_t cmd[22];
+            struct sockaddr_in from={0}; socklen_t len=sizeof(from);
+            int n=recvfrom(fd,cmd,sizeof(cmd),MSG_DONTWAIT,(struct sockaddr*)&from,&len);
+            bool accepted=n==21 && from.sin_addr.s_addr==address.gw.addr && from.sin_port==target.sin_port
+                && !memcmp(cmd,"GVS1",4) && !memcmp(cmd+4,session,16) && cmd[20]<=100;
+            if(accepted && glove_volume!=cmd[20]){
+                glove_volume=cmd[20];dirty=now+800000;
+                ESP_LOGI(TAG,"VOLUME=%u",glove_volume);
+            }
+            if(dirty && now>=dirty && store){
+                if(nvs_set_u8(store,"volume",glove_volume)==ESP_OK)nvs_commit(store);
+                dirty=0;
+            }
+            if(accepted || now>=next_sample){
+                memcpy(cmd,"GVL1",4); memcpy(cmd+4,session,16);cmd[20]=glove_volume;
+                sendto(fd,cmd,21,MSG_DONTWAIT,(const struct sockaddr*)&target,sizeof(target));
+            }
+        }
         if (fd >= 0 && now >= next_sample) {
             next_sample = now + BATTERY_SAMPLE_INTERVAL_MS * 1000LL;
             const uint16_t mv = battery_mv();

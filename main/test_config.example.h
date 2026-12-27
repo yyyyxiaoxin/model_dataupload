@@ -13,3 +13,5 @@
 
 // Optional paired glasses Wi-Fi STA MAC (six bytes).
 #define DEMO_GLASS_MAC {0,0,0,0,0,0}
+
+// Define DEMO_RADIO_KEY privately as 16 random bytes shared by this pair. See DEMO.md.

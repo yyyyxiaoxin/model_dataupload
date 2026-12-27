@@ -25,6 +25,7 @@ static const char *TAG = "max98357a";
 static i2s_chan_handle_t s_tx_channel;
 static bool s_initialized;
 
+volatile uint8_t glove_volume=12;
 esp_err_t max98357a_stream_begin(void)
 {
     if (!s_initialized) return ESP_ERR_INVALID_STATE;
@@ -38,7 +39,7 @@ esp_err_t max98357a_stream_pcm(const int16_t *samples, size_t count)
     for (size_t pos = 0; pos < count;) {
         size_t frames = count-pos;
         if (frames > 128) frames = 128;
-        for (size_t i = 0; i < frames; ++i) stereo[2*i] = stereo[2*i+1] = samples[pos+i];
+        for (size_t i = 0; i < frames; ++i) stereo[2*i] = stereo[2*i+1] = (int32_t)samples[pos+i]*glove_volume/100;
         size_t sent = 0, bytes = frames * 4;
         while (sent < bytes) {
             size_t written = 0;
@@ -87,7 +88,7 @@ esp_err_t max98357a_play_wav(const uint8_t *data,size_t length)
         for(size_t i=0;i<frames;i++){
             int16_t sample=(int16_t)le16(pcm+pos+i*2);
             // WAV ismono, hardwareI2Sisstereo: duplicateeachsampleintobothslots.
-            stereo[i*2]=sample;stereo[i*2+1]=sample;
+            sample=(int32_t)sample*glove_volume/100;stereo[i*2]=sample;stereo[i*2+1]=sample;
         }
         size_t bytes=frames*4,sent=0;
         while(sent<bytes){size_t written=0;err=i2s_channel_write(s_tx_channel,(uint8_t*)stereo+sent,bytes-sent,&written,1000);

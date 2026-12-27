@@ -15,6 +15,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_now.h"
+#include "voice_wire.h"
 #include "esp_timer.h"
 #include "esp_wifi.h"
 #include "glove_identity.h"
@@ -398,6 +399,14 @@ static void link_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, i
     uint32_t magic;
     memcpy(&magic, data, sizeof(magic));
 #ifdef GLOVE_DEMO
+#if defined(DEMO_RADIO_KEY) && CONFIG_GLOVE_HAND_LEFT
+    if(magic==VOICE_MAGIC && len==sizeof(voice_packet_t)){
+        static const uint8_t glasses[6]=DEMO_GLASS_MAC;
+        extern void voice_receive(const uint8_t *);
+        if(!memcmp(info->src_addr,glasses,6))voice_receive(data);
+        return;
+    }
+#endif
     if (magic == 0x31444847) {
         static const uint8_t glasses[6] = DEMO_GLASS_MAC;
         if (len != 24 || memcmp(info->src_addr, glasses, 6)) return;
@@ -435,6 +444,15 @@ esp_err_t glove_link_init(void)
                         "注册 ESP-NOW 接收回调失败");
 
     esp_now_peer_info_t peer = {0};
+#if defined(DEMO_RADIO_KEY) && CONFIG_GLOVE_HAND_LEFT
+    static const uint8_t target[6]=DEMO_GLASS_MAC, key[16]=DEMO_RADIO_KEY;
+    memcpy(peer.peer_addr,target,6);
+    memcpy(peer.lmk,key,16);
+    peer.encrypt=true;
+    peer.ifidx=WIFI_IF_STA;
+    ESP_RETURN_ON_ERROR(esp_now_add_peer(&peer),TAG,"voice peer");
+    memset(&peer,0,sizeof(peer));
+#endif
     memcpy(peer.peer_addr, s_broadcast, ESP_NOW_ETH_ALEN);
     peer.channel = 0;              /* 跟随当前 Wi-Fi 信道 */
     peer.ifidx = WIFI_IF_STA;
