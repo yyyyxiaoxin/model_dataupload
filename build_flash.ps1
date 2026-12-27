@@ -3,6 +3,7 @@ param(
     [string]$Port,
     [switch]$BuildOnly,
     [switch]$ValidateCapture,
+    [switch]$Demo,
     [string]$BuildDirectory,
     [string]$IdfPath,
     [string]$ToolsPath
@@ -57,13 +58,15 @@ if(-not (Test-Path (Join-Path $PSScriptRoot 'main\test_config.h'))){
     throw 'Copy main/test_config.example.h to main/test_config.h and fill in the server URL and access token before building.'
 }
 Set-Location -LiteralPath $PSScriptRoot
-if(-not $Port){$Port=if($Hand -eq 'left'){'COM24'}else{'COM15'}}
+if(-not $Port){$Port=if($Hand -eq 'left'){'COM15'}else{'COM24'}}
 if($Port -notmatch '^COM[0-9]+$'){throw 'Expected a COM port.'}
+if($Demo -and -not $BuildDirectory){$BuildDirectory="build_demo_$Hand"}
 if(-not $BuildDirectory){
     $BuildDirectory=if($ValidateCapture){"build_validation_$Hand"}else{"build_$Hand"}
 }
 $gloveMode=if($ValidateCapture){'ON'}else{'OFF'}
-$gloveArguments=@('-B',$BuildDirectory,'-D','IDF_TARGET=esp32s3','-D',"GLOVE_HAND=$Hand",'-D',"GLOVE_VALIDATE_CAPTURE=$gloveMode",'-D',"SDKCONFIG=sdkconfig.$Hand",'-D','SDKCONFIG_DEFAULTS=sdkconfig.defaults')
+$demoMode=if($Demo){'ON'}else{'OFF'}
+$gloveArguments=@('-D',"GLOVE_DEMO=$demoMode",'-B',$BuildDirectory,'-D','IDF_TARGET=esp32s3','-D',"GLOVE_HAND=$Hand",'-D',"GLOVE_VALIDATE_CAPTURE=$gloveMode",'-D',"SDKCONFIG=sdkconfig.$Hand",'-D','SDKCONFIG_DEFAULTS=sdkconfig.defaults')
 & $glovePython $gloveIdf @gloveArguments build
 if($LASTEXITCODE -ne 0){exit $LASTEXITCODE}
 if(-not $BuildOnly){

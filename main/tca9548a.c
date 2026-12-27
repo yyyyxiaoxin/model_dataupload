@@ -48,6 +48,13 @@ esp_err_t tca9548a_init(tca9548a_handle_t *handle,
                         TAG, "添加 TCA9548A I2C 设备失败");
 
     esp_err_t ret = tca9548a_write_control(handle, 0x00);
+    // The two sensor boards may power up after the S3. Retry only the
+    // initial deselect, never block the 50 Hz acquisition path on retries.
+    for (unsigned retry=1; ret!=ESP_OK && retry<=12; ++retry) {
+        vTaskDelay(pdMS_TO_TICKS(100));
+        ret=tca9548a_write_control(handle, 0x00);
+        if (ret==ESP_OK) ESP_LOGI(TAG,"TCA ready after %u retries",retry);
+    }
     if (ret != ESP_OK) {
         ESP_LOGE(TAG, "地址 0x%02X 无响应", address);
         i2c_master_bus_rm_device(handle->device);

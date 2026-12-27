@@ -1,4 +1,10 @@
 #include "glove_link.h"
+#ifdef GLOVE_DEMO
+#include "test_config.h"
+#ifndef DEMO_GLASS_MAC
+#define DEMO_GLASS_MAC {0}
+#endif
+#endif
 
 #include <inttypes.h>
 #include <stddef.h>
@@ -349,6 +355,38 @@ static void handle_control(const uint8_t *data, int len)
 #endif
 }
 
+
+#ifdef GLOVE_DEMO
+typedef struct __attribute__((packed)) {
+    int64_t received_us;
+    uint8_t payload[20]; // int64 sample time, six int16 axes
+} head_sample_t;
+static head_sample_t *head_ring;
+static uint32_t head_next;
+static portMUX_TYPE head_lock = portMUX_INITIALIZER_UNLOCKED;
+
+size_t head_encode(uint8_t *out, int64_t start, int64_t stop)
+{
+    portENTER_CRITICAL(&head_lock);
+    uint32_t end = head_next;
+    portEXIT_CRITICAL(&head_lock);
+    uint32_t count = 0;
+    for (uint32_t i = end > HEAD_CAPACITY ? end - HEAD_CAPACITY : 0; i < end; ++i) {
+        portENTER_CRITICAL(&head_lock);
+        head_sample_t sample = head_ring[i % HEAD_CAPACITY];
+        portEXIT_CRITICAL(&head_lock);
+        if (sample.received_us < start - 100000 || sample.received_us > stop + 100000) continue;
+        memcpy(out + 8 + count * sizeof(sample), &sample, sizeof(sample));
+        ++count;
+    }
+    ESP_LOGI(TAG, "HEAD_CAPTURE frames=%u", (unsigned)count);
+    if (!count) return 0;
+    memcpy(out, "GHD1", 4);
+    memcpy(out + 4, &count, 4);
+    return 8 + count * sizeof(head_sample_t);
+}
+#endif
+
 static void link_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, int len)
 {
     int64_t received_us = esp_timer_get_time();
@@ -359,6 +397,18 @@ static void link_recv_cb(const esp_now_recv_info_t *info, const uint8_t *data, i
 
     uint32_t magic;
     memcpy(&magic, data, sizeof(magic));
+#ifdef GLOVE_DEMO
+    if (magic == 0x31444847) {
+        static const uint8_t glasses[6] = DEMO_GLASS_MAC;
+        if (len != 24 || memcmp(info->src_addr, glasses, 6)) return;
+        head_sample_t sample = {.received_us = received_us};
+        memcpy(sample.payload, data + 4, sizeof(sample.payload));
+        portENTER_CRITICAL(&head_lock);
+        head_ring[head_next++ % HEAD_CAPACITY] = sample;
+        portEXIT_CRITICAL(&head_lock);
+        return;
+    }
+#endif
     if (magic == GLOVE_SYNC_MAGIC) {
         glove_sync_receive(data, len, received_us);
     } else if (magic == GL_LINK_MAGIC) {
@@ -376,6 +426,10 @@ esp_err_t glove_link_init(void)
         return ESP_OK;
     }
 
+#ifdef GLOVE_DEMO
+    head_ring = heap_caps_calloc(HEAD_CAPACITY, sizeof(head_sample_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!head_ring) return ESP_ERR_NO_MEM;
+#endif
     ESP_RETURN_ON_ERROR(esp_now_init(), TAG, "ESP-NOW 初始化失败");
     ESP_RETURN_ON_ERROR(esp_now_register_recv_cb(link_recv_cb), TAG,
                         "注册 ESP-NOW 接收回调失败");
