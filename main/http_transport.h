@@ -14,4 +14,4 @@ esp_err_t glove_http_model_capture(const char *path, const void *data, size_t le
                                     char *response, size_t size, int timeout_ms, int *status);
 
 #include <stdbool.h>
-esp_err_t glove_speech(const char *text, bool translate, uint8_t *audio, size_t *bytes);
+esp_err_t glove_speech(const char *text, char mode, uint8_t *audio, size_t *bytes);

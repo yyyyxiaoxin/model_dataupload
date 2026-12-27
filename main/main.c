@@ -337,30 +337,182 @@ void voice_receive(const uint8_t *data)
 {
     if(responses)xQueueSend(responses,data,0);
 }
-static esp_err_t speak_cloud(const char *text,bool translate,bool silent)
+#include "nvs.h"
+volatile uint8_t demo_local;
+#include "freertos/semphr.h"
+static volatile bool online;
+static bool trial_silent;
+static QueueHandle_t inputs, utterances;
+static SemaphoreHandle_t state_mutex;
+static char event_data[1304], turn[17]="0000000000000000";
+static portMUX_TYPE event_lock=portMUX_INITIALIZER_UNLOCKED;
+static cJSON *last_result;
+static int64_t voice_end;
+
+int demo_event(char *dst)
 {
-    speaking=true;
+    portENTER_CRITICAL(&event_lock);
+    int n=strlen(event_data);
+    memcpy(dst,event_data,n);
+    portEXIT_CRITICAL(&event_lock);
+    return n;
+}
+void demo_input(int key)
+{
+    if(!inputs || speaking || (s_busy && !glove_recording_active()))return;
+    xQueueSend(inputs,&key,0);
+}
+static void publish(void)
+{
+    cJSON *root=cJSON_CreateObject();
+    if(!root)return;
+    xSemaphoreTake(state_mutex,portMAX_DELAY);
+    cJSON_AddBoolToObject(root,"ready",online);
+    cJSON_AddStringToObject(root,"phase",s_phase);
+    cJSON_AddStringToObject(root,"error",s_error);
+    cJSON_AddStringToObject(root,"session",turn);
+    cJSON_AddBoolToObject(root,"busy",s_busy || waiting || speaking);
+    cJSON_AddBoolToObject(root,"translate",translation);
+    cJSON_AddBoolToObject(root,"sentence",sentence);
+    cJSON_AddNumberToObject(root,"voice",demo_local);
+    cJSON_AddNumberToObject(root,"button_version",2);
+    cJSON_AddItemToObject(root,"buttons",cJSON_CreateIntArray((int[]){1,2,3},3));
+    if(last_result)cJSON_AddItemReferenceToObject(root,"result",last_result);
+    char buf[1304]="GCL1";
+    if(!cJSON_PrintPreallocated(root,buf+4,1300,false)){
+        cJSON_DeleteItemFromObject(root,"result");
+        cJSON_AddStringToObject(root,"notice","RESULT_TOO_LONG");
+        cJSON_PrintPreallocated(root,buf+4,1300,false);
+    }
+    portENTER_CRITICAL(&event_lock);
+    memcpy(event_data,buf,sizeof(buf));
+    portEXIT_CRITICAL(&event_lock);
+    cJSON_Delete(root);
+    xSemaphoreGive(state_mutex);
+}
+static void reset_result(uint64_t id)
+{
+    xSemaphoreTake(state_mutex,portMAX_DELAY);
+    cJSON_Delete(last_result);last_result=NULL;
+    snprintf(turn,sizeof(turn),"%016" PRIx64,id);
+    s_error="";xSemaphoreGive(state_mutex);
+}
+static void cue(int first,int second)
+{
+    if(!glove_volume || trial_silent || max98357a_stream_begin()!=ESP_OK)return;
+    int16_t wave[128];
+    for(int k=0;k<(second?2:1);k++){
+        int hz=k?second:first;
+        for(int offset=0;offset<896;offset+=128){
+            for(int i=0;i<128;i++){
+                int j=offset+i;
+                float gain=j<80?j/80.f:j>815?(895-j)/80.f:1.f;
+                wave[i]=(int16_t)(gain*1750.f*sinf(6.2831853f*hz*j/16000.f));
+            }
+            max98357a_stream_pcm(wave,128);
+        }
+        if(!k && second){memset(wave,0,sizeof(wave));max98357a_stream_pcm(wave,128);}
+    }
+    max98357a_stream_end();
+}
+static void metric(cJSON *obj,const char *key,int64_t us)
+{
+    if(us>=0)cJSON_AddNumberToObject(obj,key,us/1000);
+}
+static esp_err_t render(const char *input,bool translate,bool silent,int64_t stopped,cJSON *model)
+{
+    int64_t received=esp_timer_get_time();
+    speaking=true;s_phase="synth";publish();
+    bool local=demo_local && !translate;
+    uint8_t *pcm=NULL;
     size_t bytes=960000;
-    uint8_t *audio=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
-    esp_err_t err=audio?glove_speech(text,translate,audio,&bytes):ESP_ERR_NO_MEM;
-    ESP_LOGI(TAG,"SPEECH translate=%d silent=%d bytes=%u result=%s",translate,silent,(unsigned)bytes,esp_err_to_name(err));
-    if(err==ESP_OK && !silent && glove_volume){
-        err=max98357a_stream_begin();
-        if(err==ESP_OK){
-            err=max98357a_stream_pcm((int16_t*)audio,bytes/2);
-            max98357a_stream_end();
+    esp_err_t err=ESP_OK;
+    cJSON *result=cJSON_CreateObject(),*timing=cJSON_AddObjectToObject(result,"timing"),*meta=NULL;
+    const char *out=input;
+    if(stopped>0)metric(result,"latency_ms",received-stopped);
+    if(model){
+        const char *names[]={"perception_ms","rerank_ms","llm_generation_ms","model_pipeline_ms","tcn_ms","decode_ms"};
+        for(int i=0;i<6;i++){
+            cJSON *value=cJSON_GetObjectItem(model,names[i]);
+            if(cJSON_IsNumber(value))cJSON_AddNumberToObject(timing,names[i],value->valuedouble);
         }
     }
-    free(audio);
+    if(!local){
+        pcm=heap_caps_malloc(bytes,MALLOC_CAP_SPIRAM|MALLOC_CAP_8BIT);
+        int64_t before=esp_timer_get_time();
+        err=pcm?glove_speech(input,translate?(demo_local?'l':'t'):'s',pcm,&bytes):ESP_ERR_NO_MEM;
+        metric(timing,"request_ms",esp_timer_get_time()-before);
+        if(err==ESP_OK){
+            size_t n=bytes>=2?(pcm[0]|(pcm[1]<<8)):0;
+            if(n && n+2<=bytes)meta=cJSON_ParseWithLength((char*)pcm+2,n);
+            cJSON *text=cJSON_GetObjectItem(meta,"text");
+            if(!cJSON_IsString(text))err=ESP_ERR_INVALID_RESPONSE;
+            else{
+                out=text->valuestring;
+                local=cJSON_IsTrue(cJSON_GetObjectItem(meta,"local"));
+                bytes-=n+2;
+                memmove(pcm,pcm+n+2,bytes);
+                if(!local && (!bytes || bytes%2))err=ESP_ERR_INVALID_SIZE;
+                const char *names[]={"first_ms","cloud_ms","translate_ms"};
+                for(int i=0;i<3;i++){
+                    cJSON *v=cJSON_GetObjectItem(meta,names[i]);
+                    if(cJSON_IsNumber(v))cJSON_AddNumberToObject(timing,names[i],v->valuedouble);
+                }
+            }
+        }
+        if(err!=ESP_OK && !translate && !silent){local=true;err=ESP_OK;}
+    }
+    if(translate)cJSON_AddStringToObject(result,"source",input);
+    cJSON_AddStringToObject(result,"text",out);
+    cJSON_AddStringToObject(result,"voice_name",local?(demo_local?"ESP 本地":"ESP 本地（回退）"):(demo_local?"千夏（英文）":"千夏"));
+    if(err==ESP_OK && !silent && glove_volume){
+        s_phase="playing";publish();
+        int64_t first=0;
+        if(local){
+            memset(&s_tts_stats,0,sizeof(s_tts_stats));
+            err=local_tts_speak(out,&s_tts_stats);
+            first=s_tts_stats.first_i2s_us;
+            cJSON_AddNumberToObject(timing,"local_ms",s_tts_stats.synthesis_ms);
+        }else{
+            err=max98357a_stream_begin();
+            if(err==ESP_OK){
+                first=esp_timer_get_time();
+                err=max98357a_stream_pcm((int16_t*)pcm,bytes/2);
+                max98357a_stream_end();
+            }
+        }
+        if(first){
+            if(stopped)metric(timing,"start_ms",first-stopped);
+            metric(timing,"play_ms",esp_timer_get_time()-first);
+        }
+    }
+    if(stopped)metric(timing,"total_ms",esp_timer_get_time()-stopped);
+    char *diag=cJSON_PrintUnformatted(timing);
+    ESP_LOGI(TAG,"VOICE_RESULT local=%d silent=%d status=%s timing=%s",local,silent,esp_err_to_name(err),diag?diag:"");
+    cJSON_free(diag);
+    cJSON_Delete(meta);free(pcm);
     speaking=false;
+    if(silent)cJSON_Delete(result);
+    else{
+        xSemaphoreTake(state_mutex,portMAX_DELAY);
+        cJSON_Delete(last_result);last_result=result;
+        xSemaphoreGive(state_mutex);
+        s_phase=err==ESP_OK?"done":"error";
+        if(err!=ESP_OK)s_error="SPEECH_FAILED";
+    }
+    publish();
     return err;
 }
 static void key_action(int key)
 {
     if(speaking || (s_busy && key!=4))return;
     if(key==4 && !translation){
-        if(glove_recording_active() || selected==(int)sentence)toggle_recording();
-        else ESP_LOGW(TAG,"Waiting for cloud mode");
+        bool stop=glove_recording_active();
+        if(stop || selected==(int)sentence)toggle_recording();
+        if(stop)cue(1040,590);
+        else if(glove_recording_active()){reset_result(s_capture_session);cue(590,1040);}
+        else cue(260,260);
+        publish();
         return;
     }
     if(key==4 || key==7){
@@ -370,13 +522,20 @@ static void key_action(int key)
             waiting=true;
         }else if(key==4 && request_voice.op==V_START)request_voice.op=V_STOP;
         else return;
+        if(key==4){
+            if(request_voice.op==V_START){
+                reset_result(request_voice.id);voice_end=0;s_phase="connecting";cue(700,0);
+            }else{voice_end=esp_timer_get_time();s_phase="draining";cue(1040,590);}
+            publish();
+        }
         request_voice.magic=VOICE_MAGIC;
         deadline=esp_timer_get_time()+(request_voice.op==V_PING?4000000:request_voice.op==V_STOP?26000000:45000000);
         retry=0;
         acknowledged=false;
     }else if(!waiting){
-        if(key==5)sentence=!sentence;
-        if(key==6)translation=!translation;
+        if(key==5){sentence=!sentence;cue(930,sentence?930:0);}
+        if(key==6){translation=!translation;cue(520,translation?520:0);}
+        publish();
         show_mode();
     }
 }
@@ -389,16 +548,24 @@ static void service_voice(int64_t now)
         if(!waiting || r.id!=request_voice.id)continue;
         ESP_LOGI(TAG,"EYE_REPLY op=%u",(unsigned)r.op);
         if(r.op==V_RECORDING){
-            if(request_voice.op==V_START)acknowledged=true;
+            if(request_voice.op==V_START && !acknowledged){
+                acknowledged=true;s_phase="recording";publish();cue(590,1040);
+            }
             continue;
         }
         waiting=false;
         r.text[sizeof(r.text)-1]=0;
-        if(r.op==V_DONE && r.text[0])speak_cloud(r.text,true,false);
+        if(r.op==V_DONE && r.text[0]){
+            speaking=true;s_phase="synth";publish();
+            xQueueOverwrite(utterances,&r);
+            wake_network_task();
+        }
+        else if(r.op!=V_PONG){s_phase="error";s_error="ASR_EMPTY";publish();cue(260,260);}
     }
     if(waiting && now>=deadline){
         if(request_voice.op==V_START){key_action(4);return;}
         waiting=false;
+        s_phase="error";s_error="EYE_TIMEOUT";publish();
         ESP_LOGW(TAG,"EYE_TIMEOUT");
     }
     if(waiting && !acknowledged && now>=retry){
@@ -438,7 +605,7 @@ static void button_task(void *unused)
             if (!armed[i]) continue;
             armed[i]=false;
 #ifdef GLOVE_DEMO
-            command_t key={0};snprintf(key.text,sizeof(key.text),"key%d",i+4);xQueueSend(s_commands,&key,0);
+            demo_input(i+4);
 #else
             // Keep the control event separate from each complete DATA/FRAME_META pair.
             flockfile(stdout);
@@ -447,6 +614,22 @@ static void button_task(void *unused)
             funlockfile(stdout);
 #endif
         }
+#ifdef GLOVE_DEMO
+        int key;
+        if(xQueueReceive(inputs,&key,0)==pdTRUE && !speaking){
+            if(key==8 || key==9){
+                if(!s_busy && !waiting){
+                    demo_local=key==9;
+                    nvs_handle_t h;
+                    if(nvs_open("speaker",NVS_READWRITE,&h)==ESP_OK){
+                        nvs_set_u8(h,"local",demo_local);nvs_commit(h);nvs_close(h);
+                    }
+                    publish();
+                }
+            }else key_action(key);
+        }
+        service_voice(esp_timer_get_time());
+#endif
         vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_INTERVAL_MS));
     }
 }
@@ -631,7 +814,7 @@ static void validation_network_loop(void)
                 s_upload_ready = false;
                 portEXIT_CRITICAL(&s_capture_lock);
             }
-        } else if (glove_wifi_has_ip() && now >= health_at) {
+        } else if (!waiting && !speaking && glove_wifi_has_ip() && now >= health_at) {
             const esp_err_t err = glove_http_validation_health();
             if (!cloud_ready && err == ESP_OK) ESP_LOGI(TAG, "VALIDATION_READY HTTPS connection ready");
             cloud_ready = err == ESP_OK;
@@ -681,8 +864,7 @@ static esp_err_t play_model_result(cJSON *result, const char *session, int64_t s
     ESP_LOGI(TAG, "MODEL_TEXT session=%s stop_to_text_ms=%" PRId64 " text=%s",
              session, (received_us - stop_us) / 1000, text->valuestring);
     s_phase = "playing";
-    esp_err_t err = speak_cloud(text->valuestring,false,false);
-    if(err!=ESP_OK && glove_volume)err=local_tts_speak(text->valuestring, &s_tts_stats);
+    esp_err_t err = render(text->valuestring,false,false,stop_us,cJSON_GetObjectItem(result,"timing"));
     if (err != ESP_OK) s_error = "LOCAL_TTS_FAILED";
     if (s_tts_stats.first_i2s_us)
         ESP_LOGI(TAG, "MODEL_AUDIO session=%s stop_to_first_i2s_ms=%" PRId64
@@ -729,15 +911,22 @@ static void model_network_loop(uint8_t *packet)
         portEXIT_CRITICAL(&s_capture_lock);
         int64_t now = esp_timer_get_time();
 
-        service_voice(now);
+        static int64_t next_event;
+        if(now>=next_event){online=ready;publish();next_event=now+200000;}
+        voice_packet_t utterance;
+        if(xQueueReceive(utterances,&utterance,0)==pdTRUE){
+            render(utterance.text,true,false,voice_end,NULL);
+            continue;
+        }
         static int64_t refresh=0, attempt=0;
         if(!busy && !translation && glove_wifi_has_ip() && now>=attempt &&
            (selected!=(int)sentence || now>=refresh)){
-            const char *body=sentence?"{\"mode\":\"continuous\"}":"{\"mode\":\"50\"}";
+            bool desired=sentence;
+            const char *body=desired?"{\"mode\":\"continuous\"}":"{\"mode\":\"50\"}";
             int status=0;
             esp_err_t mode_err=glove_http_json("POST","/trial/api/mode",body,s_reply,32768,&status);
-            ESP_LOGI(TAG,"DEMO_MODE sentence=%d http=%d",sentence,status);
-            if(mode_err==ESP_OK){selected=sentence;refresh=now+1200000000LL;}
+            ESP_LOGI(TAG,"DEMO_MODE sentence=%d http=%d",desired,status);
+            if(mode_err==ESP_OK){selected=desired;online=ready=true;refresh=now+1200000000LL;}
             attempt=mode_err==ESP_OK?0:now+4000000;
             continue;
         }
@@ -861,29 +1050,34 @@ static void model_network_loop(uint8_t *packet)
                 capture_done(err);
                 report_state();
             }
-        } else if (glove_wifi_has_ip() && now >= health_at) {
+        } else if (!waiting && !speaking && glove_wifi_has_ip() && now >= health_at) {
             cJSON *reply = NULL;
             int status = 0;
             esp_err_t err = model_request("/capture/health", NULL, 0, MODEL_HEALTH_TIMEOUT_MS, &status, &reply);
             if (err == ESP_OK && !ready) ESP_LOGI(TAG, "MODEL_READY capture=1");
             ready = err == ESP_OK;
             cJSON_Delete(reply);
-            health_at = esp_timer_get_time() + (ready ? 3000000 : 1500000);
+            health_at = esp_timer_get_time() + (ready ? 10000000 : 5000000);
         }
 
         command_t command;
         if (xQueueReceive(s_commands, &command, pdMS_TO_TICKS(busy ? 10 : 40)) != pdTRUE ||
             !command.text[0])continue;
-        if(!strcmp(command.text,"keys")){show_mode();continue;}
-        if(!strcmp(command.text,"key4")){key_action(4);continue;}
+        if(!strcmp(command.text,"keys")){
+            show_mode();char buf[1305];int len=demo_event(buf);buf[len]=0;printf("[APP]%s\n",buf);continue;
+        }
+        if(!strncmp(command.text,"key",3) && strlen(command.text)==4){
+            int k=command.text[3]-'0';
+            if(k>=4 && k<=9)demo_input(k);
+            continue;
+        }
         if(busy)continue;
-        if(!strcmp(command.text,"key5")){key_action(5);continue;}
-        if(!strcmp(command.text,"key6")){key_action(6);continue;}
-        if(!strcmp(command.text,"eyecheck")){key_action(7);continue;}
+        if(!strcmp(command.text,"eyecheck")){demo_input(7);continue;}
         if(!strcmp(command.text,"speechcheck")){
-            speak_cloud("hello",true,true);
-            speak_cloud("你好",true,true);
-            speak_cloud("你好",false,true);
+            render("hello",true,true,0,NULL);
+            render("你好",true,true,0,NULL);
+            render("你好",false,true,0,NULL);
+            s_phase="idle";publish();
             continue;
         }
         char action[16] = {0}, value[81] = {0};
@@ -939,6 +1133,10 @@ void app_main(void)
     ESP_LOGI(TAG,"SENSOR_RANGE CH0-9 accel=+-8g gyro=+-2000dps; CH10 accel=+-4g gyro=+-2000dps; raw int16 upload");
     ESP_LOGI(TAG,"CALIBRATION profile=%s measured=left_CH0-10,right_CH0-10; diagnostic only",imu_calibration_version());
     cJSON_Hooks json_hooks={.malloc_fn=json_allocate,.free_fn=free};cJSON_InitHooks(&json_hooks);
+    state_mutex=xSemaphoreCreateMutex();
+    inputs=xQueueCreate(5,sizeof(int));
+    utterances=xQueueCreate(1,sizeof(voice_packet_t));
+    ESP_ERROR_CHECK(state_mutex && inputs && utterances?ESP_OK:ESP_ERR_NO_MEM);
     responses=xQueueCreate(6,sizeof(voice_packet_t));
     ESP_ERROR_CHECK(responses?ESP_OK:ESP_ERR_NO_MEM);
     s_commands=xQueueCreate(8,sizeof(command_t));ESP_ERROR_CHECK(s_commands?ESP_OK:ESP_ERR_NO_MEM);
@@ -958,7 +1156,7 @@ void app_main(void)
     ESP_ERROR_CHECK(glove_link_init());
     if(HAS_SPEAKER)glove_link_register_rx_cb(remote_frame);
     xTaskCreate(acquisition_task,"acquisition",8192,NULL,6,NULL);
-    xTaskCreate(network_task,"network",HAS_SPEAKER?20480:12288,NULL,2,NULL);
+    xTaskCreate(network_task,"network",HAS_SPEAKER?26624:12288,NULL,2,NULL);
     xTaskCreate(console_task,"console",4096,NULL,3,NULL);
-    xTaskCreate(button_task,"record_button",4096,NULL,3,NULL);
+    xTaskCreate(button_task,"record_button",9216,NULL,3,NULL);
 }

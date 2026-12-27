@@ -151,17 +151,17 @@ esp_err_t glove_http_model_capture(const char *path, const void *data, size_t le
     return err;
 }
 
-esp_err_t glove_speech(const char *text, bool translate, uint8_t *audio, size_t *bytes)
+esp_err_t glove_speech(const char *text, char mode, uint8_t *audio, size_t *bytes)
 {
     char payload[1024];
-    int n=snprintf(payload,sizeof(payload),"%c%s",translate?'T':'S',text);
+    int n=snprintf(payload,sizeof(payload),"%c%s",mode,text);
     if(n<=1 || n>=sizeof(payload))return ESP_ERR_INVALID_SIZE;
     body_t body={.data=audio,.capacity=*bytes};
     int status=0;
     esp_err_t err=request(&s_client,TEST_SERVER_URL,TEST_TOKEN,40000,"POST","/capture/speech",
                           payload,n,"application/octet-stream",&body,&status);
     *bytes=body.size;
-    if(err!=ESP_OK || !body.size || body.size%2){
+    if(err!=ESP_OK || !body.size){
         ESP_LOGW("speech","HTTP%d bytes=%u",status,(unsigned)body.size);
         return ESP_FAIL;
     }
