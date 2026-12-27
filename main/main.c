@@ -272,7 +272,7 @@ static void service_left_recording(int64_t now)
 
 static void toggle_recording(void)
 {
-    if(!HAS_SPEAKER){ESP_LOGW(TAG,"Recording is controlled by LEFT GPIO5 only");return;}
+    if(!HAS_SPEAKER){ESP_LOGW(TAG,"Recording is controlled by LEFT GPIO4 only");return;}
     if(glove_recording_active()){
         request_recording_stop();
         return;
@@ -293,7 +293,7 @@ static void toggle_recording(void)
     portEXIT_CRITICAL(&s_capture_lock);
     printf("[CAPTURE_START]%016" PRIx64 ",%" PRId64 "\n", s_capture_session, s_capture_started_us);
     wake_network_task();
-    ESP_LOGI(TAG, "RECORD_START session=%016" PRIx64 " press GPIO5 again to stop; limit_ms=%u",
+    ESP_LOGI(TAG, "RECORD_START session=%016" PRIx64 " press GPIO4 again to stop; limit_ms=%u",
              s_capture_session, GLOVE_RECORD_LIMIT_MS);
 }
 static void report_state(void)
@@ -319,15 +319,43 @@ static void button_task(void *unused)
 {
     (void)unused;
     if(!HAS_SPEAKER){vTaskDelete(NULL);return;}
-    gpio_config_t config={.pin_bit_mask=1ULL<<5,.mode=GPIO_MODE_INPUT,.pull_up_en=GPIO_PULLUP_ENABLE};
+    const gpio_num_t pins[] = {BUTTON_INFERENCE_GPIO, BUTTON_OPERATION_MODE_GPIO};
+#ifdef GLOVE_DEMO
+    ESP_LOGI(TAG,"DEMO_READY GPIO4 start/stop cloud translation");
+#else
+    const char *events[] = {"[COLLECTOR]TOGGLE\n", "[COLLECTOR]MODE\n"};
+#endif
+    gpio_config_t config = {
+        .pin_bit_mask=(1ULL<<pins[0]) | (1ULL<<pins[1]),
+        .mode=GPIO_MODE_INPUT, .pull_up_en=GPIO_PULLUP_ENABLE
+    };
     ESP_ERROR_CHECK(gpio_config(&config));
-    ESP_LOGI(TAG,"BUTTON_READY GPIO5 active_low initial=%d",gpio_get_level(5));
-    int stable=1,last=1,count=0;
-    for(;;){
-        int level=gpio_get_level(5);
-        if(level==last)count++;else{last=level;count=1;}
-        if(count>=3&&stable!=level){stable=level;ESP_LOGI(TAG,"GPIO5_EDGE level=%d",level);if(level==0)toggle_recording();}
-        vTaskDelay(pdMS_TO_TICKS(20));
+    // Require a stable release to arm each key, including at power-up.
+    bool armed[2]={false,false};
+    int last[2]={-1,-1}, count[2]={0,0};
+#ifndef GLOVE_DEMO
+    ESP_LOGI(TAG,"COLLECTOR_READY GPIO4 toggle GPIO5 mode");
+#endif
+    for (;;) {
+        for (int i=0; i<2; ++i) {
+            int level=gpio_get_level(pins[i]);
+            if (last[i]!=level) { last[i]=level; count[i]=0; }
+            if (count[i]*BUTTON_POLL_INTERVAL_MS<BUTTON_DEBOUNCE_MS) ++count[i];
+            if (count[i]*BUTTON_POLL_INTERVAL_MS<BUTTON_DEBOUNCE_MS) continue;
+            if (level) { armed[i]=true; continue; }
+            if (!armed[i]) continue;
+            armed[i]=false;
+#ifdef GLOVE_DEMO
+            if (pins[i] == BUTTON_INFERENCE_GPIO) toggle_recording();
+#else
+            // Keep the control event separate from each complete DATA/FRAME_META pair.
+            flockfile(stdout);
+            fputs(events[i],stdout);
+            fflush(stdout);
+            funlockfile(stdout);
+#endif
+        }
+        vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_INTERVAL_MS));
     }
 }
 static void acquisition_task(void *unused)
@@ -639,8 +667,11 @@ static void model_network_loop(uint8_t *packet)
                 if (finishing && !task_path[0]) {
                     uint32_t first[2], last[2];
                     capture_bounds(first, last);
-                    glove_gim1_finish_header(packet, id, stopped, first, last);
-                    length = GLOVE_MODEL_FINISH_BYTES;
+#ifdef GLOVE_DEMO
+                    length = head_encode(packet, s_capture_started_us, stopped);
+#endif
+                    glove_gim1_finish_header(packet + length, id, stopped, first, last);
+                    length += GLOVE_MODEL_FINISH_BYTES;
                 }
                 if (!task_path[0]) {
                     for (int hand = 0; hand < 2; ++hand)
@@ -769,6 +800,9 @@ static void network_task(void *unused)
     }
     s_reply = malloc(32768);
     uint8_t *packet = heap_caps_malloc(GLOVE_MODEL_FINISH_BYTES +
+#ifdef GLOVE_DEMO
+        HEAD_MAX_BYTES +
+#endif
         2 * (GLOVE_GIM1_MAX_HEADER_BYTES + GLOVE_MODEL_BATCH_FRAMES * GLOVE_GIM1_FRAME_BYTES),
         MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!s_reply || !packet) {

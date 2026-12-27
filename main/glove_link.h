@@ -59,3 +59,9 @@ bool glove_link_is_ready(void);
 #ifdef __cplusplus
 }
 #endif
+
+#ifdef GLOVE_DEMO
+#define HEAD_CAPACITY 700
+#define HEAD_MAX_BYTES (8 + HEAD_CAPACITY * 28)
+size_t head_encode(uint8_t *out, int64_t start, int64_t stop);
+#endif

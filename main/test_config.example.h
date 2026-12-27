@@ -10,3 +10,6 @@
 // Only used by the recorder validation build. Use its HTTPS URL and separate bearer token.
 #define GLOVE_VALIDATION_URL "https://yeyouzzz.cn/imu/validate"
 #define GLOVE_VALIDATION_TOKEN ""
+
+// Optional paired glasses Wi-Fi STA MAC (six bytes).
+#define DEMO_GLASS_MAC {0,0,0,0,0,0}

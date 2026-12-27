@@ -1,3 +1,17 @@
+演示版默认开启 GLOVE_DEMO。左手 GPIO4 启停云端翻译，右手通过 ESP-NOW 发送数据，左手接收文字并播报。在 main/test_config.h 中配置 TEST_SERVER_URL 和 TEST_TOKEN。若使用眼镜，在 DEMO_GLASS_MAC 中填写眼镜的 Wi-Fi STA 地址（六个十六进制字节），眼镜端也要配置左手地址。零地址仅使用双手。带眼镜的请求需要云端 /capture/finish 支持 GHD1 前缀。新增 20 词模式可使用头部数据，50 词及连续句模式使用双手。
+
+使用 ESP-IDF 6.1。先复制 main/test_config.example.h 为 main/test_config.h，然后在工程根目录运行以下命令。串口号请按本机分配调整。
+
+```powershell
+.\build_flash.ps1 -Hand left -Port COM15 -BuildOnly
+.\build_flash.ps1 -Hand right -Port COM24 -BuildOnly
+```
+
+移除 -BuildOnly 可执行完整烧录。以下为历次版本及调试说明，按键和运行模式以本节为准。
+
+<details>
+<summary>历史版本记录（旧按键和串口仅供参考）</summary>
+
 # 手语手套云端演示固件（真实IMU）
 
 本版本从oldHardware导入两条I2C总线、10颗指节IMU、手背ICM20948、ESP-NOW同步与录制控制；不再发送公式模拟数据。
@@ -174,3 +188,5 @@ GPIO5仍用于网页演示上传；要复现自己按键的干扰，可在软件
 ## 手套电量
 
 双手使用 GPIO1、ADC1 曲线校准与 1:1 等值电阻分压，每秒平均 8 次读数。独立的 23 字节 UDP 包发往热点网关 48150，依次为 GBV1、1 字节手别（左 0 右 1）、16 字节 GIM1 预览会话名、2 字节小端毫伏数（0 表示读取失败）。不改变模型输入。电压估算不能替代充电保护。
+
+</details>
