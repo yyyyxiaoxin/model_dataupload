@@ -15,7 +15,9 @@
     "include/esp_tts_voice_xiaole.h": "b7b9610f9ba1beac20eb0d58ef6b942e3b9099ee8bedb0622b0d4bef5e77e4ae",
     "voice/xiaoxin_small.dat": "cc9a81fd716b3c07fae3ca2f802dc026081896f2e34db9b9db117d4de5a85c01",
     "lib/libesp_tts_chinese.a": "7034c1075a464ae355eb4452d267e27831ecb519bf4629b85464be03796819f3",
-    "lib/libvoice_set_xiaole.a": "3cf241ca026f7497fec3ea961e83a7e7ccdfc7fa5440811be5e71ebc964fb08e"
+    "lib/libvoice_set_xiaole.a": "3cf241ca026f7497fec3ea961e83a7e7ccdfc7fa5440811be5e71ebc964fb08e",
+    "voice/xiaole.dat": "e4aaadc1566b984e3ffc47f654ff52ed3fb8f5af420ffb187bd8a8741706d382"
   },
-  "usage": "ESP32-S3 engine and official voice template linked from libvoice_set_xiaole; xiaoxin_small.dat mapped from voice_data partition. Xiaole static PCM object is not referenced."
+  "usage": "Mapped voice_data (xiaoxin_small) and voice_xiaole (xiaole) with the official template.",
+  "xiaole_source": "espressif__esp-sr/esp-tts/esp_tts_chinese/esp_tts_voice_data_xiaole.dat"
 }

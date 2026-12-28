@@ -12,3 +12,6 @@ typedef struct {
 
 esp_err_t local_tts_init(void);
 esp_err_t local_tts_speak(const char *text, local_tts_stats_t *stats);
+
+extern volatile uint8_t local_speed, local_timbre, local_dual;
+esp_err_t local_tts_preview(unsigned voice, local_tts_stats_t *stats);

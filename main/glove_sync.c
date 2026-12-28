@@ -27,6 +27,14 @@ static unsigned count, index_next;
 static uint32_t peer_boot, request_sequence;
 static int64_t pending_t1, accepted_us, last_response_us, offset_us, rtt_us;
 #endif
+static int64_t last_request_us;
+int64_t glove_sync_last_request_us(void)
+{
+    portENTER_CRITICAL(&lock);
+    int64_t value = last_request_us;
+    portEXIT_CRITICAL(&lock);
+    return value;
+}
 static uint32_t boot_id;
 static esp_timer_handle_t wake_timer;
 static TaskHandle_t acquisition_task;
@@ -43,6 +51,9 @@ void glove_sync_receive(const uint8_t *data, int len, int64_t received_us)
     if (packet.magic != GLOVE_SYNC_MAGIC) return;
 #if CONFIG_GLOVE_HAND_LEFT
     if (packet.type != 1 || packet.t1 <= 0) return;
+    portENTER_CRITICAL(&lock);
+    last_request_us = received_us;
+    portEXIT_CRITICAL(&lock);
     packet.type = 2;
     packet.boot = boot_id;
     packet.t2 = received_us;

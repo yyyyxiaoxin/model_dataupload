@@ -6,5 +6,6 @@ add_prebuilt_library(glove_esp_tts_engine "${CMAKE_CURRENT_LIST_DIR}/lib/libesp_
 add_prebuilt_library(glove_esp_tts_voice "${CMAKE_CURRENT_LIST_DIR}/lib/libvoice_set_xiaole.a")
 target_link_libraries(${COMPONENT_LIB} INTERFACE glove_esp_tts_engine glove_esp_tts_voice)
 if(GLOVE_HAND STREQUAL "left")
+    esptool_py_flash_to_partition(flash "voice_xiaole" "${CMAKE_CURRENT_LIST_DIR}/voice/xiaole.dat")
     esptool_py_flash_to_partition(flash "voice_data" "${CMAKE_CURRENT_LIST_DIR}/voice/xiaoxin_small.dat")
 endif()

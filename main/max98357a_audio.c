@@ -32,14 +32,34 @@ esp_err_t max98357a_stream_begin(void)
     return gpio_set_level(MAX98357A_SD_GPIO, 1);
 }
 
-esp_err_t max98357a_stream_pcm(const int16_t *samples, size_t count)
+// Boost quiet speech by 12 dB. Above half scale use a smooth knee
+// with unit slope at the join and full scale at the largest PCM input.
+// Apply the user's volume last so mute and the output ceiling still hold.
+static int16_t speech_output(int16_t sample, uint8_t volume)
+{
+    int32_t x = (int32_t)sample * 4;
+    int32_t magnitude = x < 0 ? -x : x;
+    if (magnitude > 16384) {
+        int32_t over = magnitude - 16384;
+        magnitude = 16384 + (uint32_t)over * 19115U / (over + 19115U);
+        if (magnitude > 32767) magnitude = 32767;
+    }
+    return (int16_t)((x < 0 ? -magnitude : magnitude) * volume / 100);
+}
+
+static esp_err_t write_pcm(const int16_t *samples, size_t count, bool speech)
 {
     if (!s_initialized || !samples) return ESP_ERR_INVALID_ARG;
     int16_t stereo[256];
     for (size_t pos = 0; pos < count;) {
         size_t frames = count-pos;
         if (frames > 128) frames = 128;
-        for (size_t i = 0; i < frames; ++i) stereo[2*i] = stereo[2*i+1] = (int32_t)samples[pos+i]*glove_volume/100;
+        uint8_t volume = glove_volume;
+        for (size_t i = 0; i < frames; ++i) {
+            int16_t sample = samples[pos+i];
+            stereo[2*i] = stereo[2*i+1] = speech ? speech_output(sample, volume)
+                                                : (int32_t)sample * volume / 100;
+        }
         size_t sent = 0, bytes = frames * 4;
         while (sent < bytes) {
             size_t written = 0;
@@ -50,6 +70,16 @@ esp_err_t max98357a_stream_pcm(const int16_t *samples, size_t count)
         pos += frames;
     }
     return ESP_OK;
+}
+
+esp_err_t max98357a_stream_pcm(const int16_t *samples, size_t count)
+{
+    return write_pcm(samples, count, true);
+}
+
+esp_err_t max98357a_prompt_pcm(const int16_t *samples, size_t count)
+{
+    return write_pcm(samples, count, false);
 }
 
 void max98357a_stream_end(void)
@@ -88,7 +118,7 @@ esp_err_t max98357a_play_wav(const uint8_t *data,size_t length)
         for(size_t i=0;i<frames;i++){
             int16_t sample=(int16_t)le16(pcm+pos+i*2);
             // WAV ismono, hardwareI2Sisstereo: duplicateeachsampleintobothslots.
-            sample=(int32_t)sample*glove_volume/100;stereo[i*2]=sample;stereo[i*2+1]=sample;
+            sample=speech_output(sample, glove_volume);stereo[i*2]=sample;stereo[i*2+1]=sample;
         }
         size_t bytes=frames*4,sent=0;
         while(sent<bytes){size_t written=0;err=i2s_channel_write(s_tx_channel,(uint8_t*)stereo+sent,bytes-sent,&written,1000);

@@ -343,7 +343,67 @@ volatile uint8_t demo_local;
 static volatile bool online;
 static bool trial_silent;
 static QueueHandle_t inputs, utterances;
-static SemaphoreHandle_t state_mutex;
+static SemaphoreHandle_t state_mutex, notice_gate;
+#include <stdatomic.h>
+typedef struct {
+    bool up;
+    int64_t changed;
+    atomic_int pending;
+} link_watch_t;
+static atomic_int preview_id;
+static link_watch_t peer_watch, wifi_watch;
+
+// Only the button task updates the debounce state. A later edge replaces
+// a stale pending message if the network task is still playing speech.
+static void watch_edge(link_watch_t *w, bool raw, int64_t now, int64_t delay,
+                       bool announce_up, const char *name)
+{
+    if(raw == w->up){w->changed=0;return;}
+    if(!w->changed)w->changed=now;
+    if(now-w->changed < delay)return;
+    w->up=raw;
+    w->changed=0;
+    int event=raw?1:-1;
+    if(raw && !announce_up)event=0;
+    atomic_store(&w->pending, event);
+    ESP_LOGI(TAG,"LINK %s %s",name,raw?"up":"down");
+}
+
+static void monitor_links(void)
+{
+    static bool wifi_seen;
+    int64_t now=esp_timer_get_time();
+    int64_t last=glove_sync_last_request_us();
+    // Right sends a sync request every 250 ms even when not recording.
+    bool peer=last && now-last < (peer_watch.up?2000000:450000);
+    watch_edge(&peer_watch,peer,now,peer?600000:0,true,"right");
+    bool wifi=glove_wifi_has_ip();
+    watch_edge(&wifi_watch,wifi,now,wifi?800000:1500000,wifi_seen,"wifi");
+    if(wifi_watch.up)wifi_seen=true;
+}
+
+// Run only on the existing TTS owner task. GPIO polling continues and
+// button presses remain queued while a notice owns the speaker.
+static bool play_link_notice(void)
+{
+    if(!atomic_load(&peer_watch.pending) && !atomic_load(&wifi_watch.pending))return false;
+    if(xSemaphoreTake(notice_gate,0)!=pdTRUE)return false;
+    bool played=false;
+    if(!s_busy && !waiting && !speaking && !uxQueueMessagesWaiting(inputs)){
+        int peer=atomic_exchange(&peer_watch.pending,0);
+        int wifi=peer?0:atomic_exchange(&wifi_watch.pending,0);
+        const char *msg=peer>0?"左右手套连接成功":peer<0?"左右手套连接已断开":NULL;
+        if(wifi)msg=wifi>0?"无线网络已连接":"无线网络已断开";
+        if(msg && glove_volume && !trial_silent){
+            local_tts_stats_t stats={0};
+            esp_err_t err=local_tts_speak(msg,&stats);
+            ESP_LOGI(TAG,"LINK_NOTICE %s %s",msg,esp_err_to_name(err));
+            played=true;
+        }
+    }
+    xSemaphoreGive(notice_gate);
+    return played;
+}
 static char event_data[1304], turn[17]="0000000000000000";
 static portMUX_TYPE event_lock=portMUX_INITIALIZER_UNLOCKED;
 static cJSON *last_result;
@@ -359,7 +419,10 @@ int demo_event(char *dst)
 }
 void demo_input(int key)
 {
-    if(!inputs || speaking || (s_busy && !glove_recording_active()))return;
+    if(!inputs || speaking || (s_busy && !glove_recording_active())){
+        ESP_LOGW(TAG,"KEY_BUSY key=%d phase=%s wifi=%d",key,s_phase,glove_wifi_has_ip());
+        return;
+    }
     xQueueSend(inputs,&key,0);
 }
 static void publish(void)
@@ -375,6 +438,9 @@ static void publish(void)
     cJSON_AddBoolToObject(root,"translate",translation);
     cJSON_AddBoolToObject(root,"sentence",sentence);
     cJSON_AddNumberToObject(root,"voice",demo_local);
+    cJSON_AddNumberToObject(root,"speed",local_speed);
+    cJSON_AddNumberToObject(root,"timbre",local_timbre);
+    cJSON_AddBoolToObject(root,"dual",local_dual);
     cJSON_AddNumberToObject(root,"button_version",2);
     cJSON_AddItemToObject(root,"buttons",cJSON_CreateIntArray((int[]){1,2,3},3));
     if(last_result)cJSON_AddItemReferenceToObject(root,"result",last_result);
@@ -409,9 +475,9 @@ static void cue(int first,int second)
                 float gain=j<80?j/80.f:j>815?(895-j)/80.f:1.f;
                 wave[i]=(int16_t)(gain*1750.f*sinf(6.2831853f*hz*j/16000.f));
             }
-            max98357a_stream_pcm(wave,128);
+            max98357a_prompt_pcm(wave,128);
         }
-        if(!k && second){memset(wave,0,sizeof(wave));max98357a_stream_pcm(wave,128);}
+        if(!k && second){memset(wave,0,sizeof(wave));max98357a_prompt_pcm(wave,128);}
     }
     max98357a_stream_end();
 }
@@ -626,9 +692,34 @@ static void button_task(void *unused)
 #endif
         }
 #ifdef GLOVE_DEMO
+        monitor_links();
+        if(xSemaphoreTake(notice_gate,0)!=pdTRUE){
+            vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_INTERVAL_MS));
+            continue;
+        }
         int key;
         if(xQueueReceive(inputs,&key,0)==pdTRUE && !speaking){
-            if(key==8 || key==9){
+            if(key>=18 && key<=19){
+                if(!s_busy && !waiting && glove_volume && (key==18 || local_dual)){
+                    speaking=true;
+                    atomic_store(&preview_id,key-17);
+                    wake_network_task();
+                }
+            }else if(key>=10 && key<=17){
+                if(!s_busy && !waiting && (key!=11 || local_dual)){
+                    bool speed=key>=12;
+                    uint8_t value=speed?key-12:key-10;
+                    nvs_handle_t h;
+                    if(nvs_open("speaker",NVS_READWRITE,&h)==ESP_OK){
+                        if(nvs_set_u8(h,speed?"speed":"timbre",value)==ESP_OK && nvs_commit(h)==ESP_OK){
+                            if(speed)local_speed=value;
+                            else local_timbre=value;
+                        }
+                        nvs_close(h);
+                    }
+                    publish();
+                }
+            }else if(key==8 || key==9){
                 if(!s_busy && !waiting){
                     demo_local=key==9;
                     nvs_handle_t h;
@@ -640,6 +731,7 @@ static void button_task(void *unused)
             }else key_action(key);
         }
         service_voice(esp_timer_get_time());
+        xSemaphoreGive(notice_gate);
 #endif
         vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_INTERVAL_MS));
     }
@@ -923,12 +1015,23 @@ static void model_network_loop(uint8_t *packet)
         int64_t now = esp_timer_get_time();
 
         static int64_t next_event;
+        if(!glove_wifi_has_ip())online=ready=false;
         if(now>=next_event){online=ready;publish();next_event=now+200000;}
         voice_packet_t utterance;
         if(xQueueReceive(utterances,&utterance,0)==pdTRUE){
             render(utterance.text,true,false,voice_end,NULL);
             continue;
         }
+        int preview=atomic_exchange(&preview_id,0);
+        if(preview){
+            publish();
+            local_tts_stats_t stats={0};
+            if(glove_volume)local_tts_preview(preview-1,&stats);
+            speaking=false;
+            publish();
+            continue;
+        }
+        if(play_link_notice())continue;
         static int64_t refresh=0, attempt=0;
         if(!busy && !translation && glove_wifi_has_ip() && now>=attempt &&
            (selected!=(int)sentence || now>=refresh)){
@@ -1149,6 +1252,9 @@ void app_main(void)
     ESP_LOGI(TAG,"SENSOR_RANGE CH0-9 accel=+-8g gyro=+-2000dps; CH10 accel=+-4g gyro=+-2000dps; raw int16 upload");
     ESP_LOGI(TAG,"CALIBRATION profile=%s measured=left_CH0-10,right_CH0-10; diagnostic only",imu_calibration_version());
     cJSON_Hooks json_hooks={.malloc_fn=json_allocate,.free_fn=free};cJSON_InitHooks(&json_hooks);
+    ESP_LOGI(TAG,"RESET_REASON=%d",(int)esp_reset_reason());
+    notice_gate=xSemaphoreCreateMutex();
+    ESP_ERROR_CHECK(notice_gate?ESP_OK:ESP_ERR_NO_MEM);
     state_mutex=xSemaphoreCreateMutex();
     inputs=xQueueCreate(5,sizeof(int));
     utterances=xQueueCreate(1,sizeof(voice_packet_t));

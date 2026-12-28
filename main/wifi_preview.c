@@ -1,3 +1,4 @@
+#include "local_tts.h"
 #include "wifi_preview.h"
 #include "nvs.h"
 extern volatile uint8_t glove_volume,demo_local;
@@ -86,6 +87,8 @@ static void preview_task(void *unused)
         if(nvs_get_u8(store,"volume",&saved)==ESP_OK && saved<=100) glove_volume=saved;
     }
     if(store && nvs_get_u8(store,"local",&saved)==ESP_OK && saved<2)demo_local=saved;
+    if(store && nvs_get_u8(store,"speed",&saved)==ESP_OK && saved<=5)local_speed=saved;
+    if(store && local_dual && nvs_get_u8(store,"timbre",&saved)==ESP_OK && saved<2)local_timbre=saved;
     int64_t next_state=0;
     int64_t dirty=0;
     char session[17];
@@ -139,6 +142,7 @@ static void preview_task(void *unused)
             int n=recvfrom(fd,cmd,sizeof(cmd),MSG_DONTWAIT,(struct sockaddr*)&from,&len);
             bool accepted=n==21 && from.sin_addr.s_addr==address.gw.addr && from.sin_port==target.sin_port
                 && !memcmp(cmd+4,session,16);
+            if(accepted && !memcmp(cmd,"GVP1",4) && cmd[20]<10)demo_input(10+cmd[20]);
             if(accepted && !memcmp(cmd,"GVT1",4) && cmd[20]<2)demo_input(8+cmd[20]);
             if(accepted && !memcmp(cmd,"GVK1",4) && cmd[20]>=4 && cmd[20]<=6)demo_input(cmd[20]);
             accepted=accepted && !memcmp(cmd,"GVS1",4) && cmd[20]<=100;
